@@ -1,17 +1,15 @@
 # VLC Album Importer
 
-> **Development branch — RC7 dev1.** Experimental ordered catalog evidence and bounded artist-discography discovery. Local offline validation only; live catalog replay and additional edition handling are pending. Do not install this branch as a release. The published RC6 release and `main` remain unchanged. The installation instructions below refer to the published RC6 release.
-
 Local playlist/album import and catalog-first music tagging for VLC on iOS, using a-Shell and Python. No project-operated server or paid API key is required. The importer accesses external music metadata services and the selected source over the network.
 
-**Current pre-release:** `2.2.1-rc6`. The Python file is byte-identical to the candidate validated on the original iPhone. This is an independent project, not affiliated with VLC, Apple, YouTube or a-Shell.
+**Release build:** `v2.2.1` (internal build identifier `2.2.1-rc7-v2`). The Python file is byte-identical to the candidate validated on the original iPhone. The internal identifier is retained to preserve the tested bytes. This is an independent project, not affiliated with VLC, Apple, YouTube or a-Shell.
 
 ## Downloads
 
-- [RC6 Python importer](https://raw.githubusercontent.com/ProdByKesti/vlc-album-importer/v2.2.1-rc6/vlc_import.py) — save as `vlc_import.py`.
-- [Release and assets](https://github.com/ProdByKesti/vlc-album-importer/releases/tag/v2.2.1-rc6) — source archives and any separately attached Apple Shortcut file.
+- [v2.2.1 Python importer](https://raw.githubusercontent.com/ProdByKesti/vlc-album-importer/v2.2.1/vlc_import.py) — save as `vlc_import.py`.
+- [v2.2.1 release](https://github.com/ProdByKesti/vlc-album-importer/releases/tag/v2.2.1) — source archives and release notes. The unchanged signed shortcut remains available from the RC6 release.
 
-The Apple Shortcut is a separate `.shortcut` release asset, not part of GitHub's automatically generated source ZIP or TAR.GZ archives. If the shortcut is not listed under Assets, use the manual setup below.
+The Apple Shortcut is a separate `.shortcut` release asset, not part of GitHub's automatically generated source ZIP or TAR.GZ archives. The existing signed shortcut is available as [Album.Download.shortcut](https://github.com/ProdByKesti/vlc-album-importer/releases/download/v2.2.1-rc6/Album.Download.shortcut); use the manual setup below if needed.
 
 ## Features
 
@@ -104,11 +102,11 @@ The first command inventories the local library and writes a report to Documents
 - External services and iOS permissions can change. A successful import on one device is not a guarantee of success on all devices.
 - The CLI currently uses German diagnostic messages.
 
-Use the importer only for content you are authorized to download and store, and respect applicable law and service terms. Music, artwork, service responses and third-party software are not distributed with this draft and are not licensed by this project.
+Use the importer only for content you are authorized to download and store, and respect applicable law and service terms. Music, artwork, service responses and third-party software are not distributed with this project and are not licensed by this project.
 
 ## Validation
 
-The private RC6 development checkpoint recorded 200 passing offline software tests. Device validation included a read-only genre probe, an existing-library metadata update and a successful regular import reported by the original user. The public draft includes a small synthetic smoke-test subset, not the private historical fixtures or reports. It does not claim independent verification on other phones.
+The RC7 V2 development checkpoint recorded 230 passing offline tests. Device validation included a read-only catalog/genre probe, guarded installation and two successful regular album imports reported by the original user. Eight public synthetic smoke checks also passed against the release build. The repository includes a small synthetic smoke-test subset, not the private historical fixtures or reports. It does not claim independent verification on other phones.
 
 Run the included tests from the repository root:
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.1
+
+- Improved catalog-first ordered evidence and bounded artist-discography discovery.
+- Refined album identity, recording and edition checks, and genre evidence fallback.
+- Corrected the genre-probe search path and improved handling of artwork and catalog evidence.
+- Preserved the existing CLI and Shortcut interface, conservative access-restriction handling, and audio-integrity safeguards.
+- Validated the exact RC7 V2 build with 230 offline tests, a read-only device probe, guarded installation and two user-reported regular album imports. Eight public smoke checks passed against the same source.
+
+The published build retains the internal `2.2.1-rc7-v2` identifier so that its bytes remain identical to the validated candidate. Broader device and catalog coverage remain unverified. No private library data, music, artwork, cookies or diagnostic reports are distributed.
+
 ## 2.2.1-rc6
 
 - Catalog-first ordered album matching and official title display, with separate recording-confidence checks.
