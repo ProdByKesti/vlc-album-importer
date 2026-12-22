@@ -35,9 +35,36 @@ Requirements: full [a-Shell](https://github.com/holzschu/a-shell), VLC for iOS, 
 
 ## Apple Shortcuts
 
-The existing shortcut passes a playlist URL (optionally Base64-encoded) and the format to the Python script in a-Shell. The intended target is `~/Documents/vlc_import.py`, after `jump VLC`. Long-running imports should run in the full a-Shell app, not the limited Shortcuts extension.
+The original shortcut, **Album Herunterladen** (Download Album), has been inspected from its signed workflow export. It uses seven actions and does not embed an account, password, playlist URL or absolute personal directory path.
 
-The signed shortcut export is **not included in this draft**. It must be supplied by its creator and inspected before publication. The command-line path works independently of the shortcut.
+After completing the a-Shell setup above:
+
+1. Share an authorized playlist URL from YouTube or YouTube Music to the shortcut.
+2. Select WAV, FLAC or MP3.
+3. The shortcut copies a two-line shell command to the clipboard and opens the full a-Shell app.
+4. Paste the command into a-Shell to run it. Check that the `VLC` bookmark resolves to the intended folder before importing. Keep the app in the foreground.
+
+The shortcut does **not** execute the command automatically. It uses Base64 to transport the shared URL without shell-quoting problems; Base64 is not encryption. It replaces the existing clipboard contents.
+
+### Recreate the shortcut manually
+
+Enable the share sheet for URLs in the shortcut settings, then add these actions in order:
+
+1. **List:** `wav`, `flac`, `mp3`.
+2. **Choose from List:** use the list above.
+3. **Text:** insert the Shortcut Input variable.
+4. **Base64 Encode:** encode the preceding text, with line breaks disabled.
+5. **Text:** construct the following two lines, replacing the bracketed placeholders with the actual magic variables from steps 2 and 4.
+
+   ```text
+   jump VLC
+   python3 ~/Documents/vlc_import.py [Chosen Item] [Base64 Encoded]
+   ```
+
+6. **Copy to Clipboard:** copy the text from step 5.
+7. **Open App:** choose a-Shell (full version).
+
+A public, installable shortcut link or binary has not yet been added. The original signed export contains Apple signing metadata; its signature and sharing eligibility on another device have not been independently verified. The manual setup and command-line instructions remain available without that export.
 
 ## Read-only diagnostics and metadata-only mode
 
