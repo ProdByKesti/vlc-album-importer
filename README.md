@@ -1,5 +1,7 @@
 # VLC Album Importer
 
+> **Development branch — RC7 dev1.** Experimental ordered catalog evidence and bounded artist-discography discovery. Local offline validation only; live catalog replay and additional edition handling are pending. Do not install this branch as a release. The published RC6 release and `main` remain unchanged. The installation instructions below refer to the published RC6 release.
+
 Local playlist/album import and catalog-first music tagging for VLC on iOS, using a-Shell and Python. No project-operated server or paid API key is required. The importer accesses external music metadata services and the selected source over the network.
 
 **Current pre-release:** `2.2.1-rc6`. The Python file is byte-identical to the candidate validated on the original iPhone. This is an independent project, not affiliated with VLC, Apple, YouTube or a-Shell.
