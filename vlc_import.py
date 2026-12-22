@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VLC Album Importer 2.2.1-rc6 – a-Shell foreground, yt-dlp + Mutagen."""
+"""VLC Album Importer 2.2.1-rc7-v2 – a-Shell foreground, yt-dlp + Mutagen."""
 import argparse
 import os
 import shutil
@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs, urlencode
 from urllib.request import Request, urlopen
 
-VERSION = '2.2.1-rc6'
+VERSION = '2.2.1-rc7-v2'
 UA = 'VLCAlbumImporter/'+VERSION+' (personal local music tagger)' + (' (' + os.environ['VLC_IMPORT_CONTACT'] + ')' if os.environ.get('VLC_IMPORT_CONTACT') else '')
 MB = 'https://musicbrainz.org/ws/2/'
 FORMATS = ('flac', 'wav', 'mp3')
@@ -1117,6 +1117,10 @@ _VERSION_HINT = re.compile(r'\b(?:live|remix|mix|edit|version|take|demo|rehearsa
 
 def presentation_phrase(value):
     value=' '.join(''.join(c for c in unicodedata.normalize('NFKD',value.casefold()) if not unicodedata.combining(c)).split())
+    for _ in range(8):
+        if len(value)>=2 and (value[0],value[-1]) in (('(',')'),('[',']')):
+            value=value[1:-1].strip()
+        else: break
     if value in _FOREIGN_PRESENTATION: return True
     words=set(re.findall(r'[a-z0-9]+',value))
     return bool(words and words <= _PRESENTATION_WORDS and words & _PRESENTATION_CORE and re.fullmatch(r'[a-z0-9\s/&+,_-]+',value))
@@ -1154,11 +1158,163 @@ def catalog_title_parse(value,artist=''):
         song=a[0]; removed.append(a[1])
     return {'raw':raw,'title':song,'artist_anchor':anchored,'presentation':removed,'terminal':terminal_annotation(song)}
 
+def rc7_ordered_plan(entries, release):
+    """Sparse source credits: require the entire unique exact ordered catalog.
+
+    This cannot accept unrelated extras, missing or different version labels,
+    unknown durations, conflicting credits, or duplicate source/catalog titles.
+    A longer official video can support grouping, never strict recording tags.
+    Only selected from an unambiguous exact-artist catalog candidate by callers.
+    """
+    n=len(entries); artist=credit(release); tracks=release_tracks(release)
+    if (release.get('_source')!='itunes' or not artist or not 8<=n<=150
+            or not complete_catalog(release,n) or duplicate_positions(entries)
+            or any(not e.get('id') for e in entries) or catalog_album_credit_conflict(entries,release)):
+        return None
+    try:
+        tracks=sorted(tracks,key=lambda t:(int(t['disc']),int(t['number'])))
+        discs=sorted(int(m.get('position',1)) for m in release['media'])
+        if discs!=list(range(1,len(discs)+1)): return None
+    except (ValueError,TypeError,KeyError): return None
+    keys=[norm(t['title']) for t in tracks]
+    if not all(keys) or len(set(keys))!=n: return None
+    strict={}; display={}; anchors=set()
+    for i,(entry,track) in enumerate(zip(entries,tracks)):
+        if not cover_credit_compatible(entry,track,release) or not close_duration(entry,track,25): return None
+        music=entry.get('_source_music') or {}
+        if not isinstance(music,dict): return None
+        allowed={norm(artist),norm(track['artist'])}-{''}
+        artists=music.get('artists') or []
+        if artists and any(norm(a) not in allowed for a in artists) and norm(' & '.join(artists)) not in allowed: return None
+        raw=entry.get('title') or entry.get('track') or ''
+        parsed=catalog_title_parse(raw,artist)
+        raw_song=re.sub(r'^'+re.escape(artist)+r'\s*[-–—]+\s*','',parsed['raw'],flags=re.I) if parsed['artist_anchor'] else parsed['raw']
+        raw_song=re.sub(r'\s*[-–—]+\s*'+re.escape(artist)+r'$','',raw_song,flags=re.I) if parsed['artist_anchor'] else raw_song
+        # A literal catalog title wins over removal of a presentation suffix.
+        if norm(raw_song) in keys and norm(raw_song)!=keys[i]: return None
+        if keys[i] not in {norm(raw_song),norm(parsed['title'])}: return None
+        if music.get('track') and structured_catalog_anchor(entry,track,release) and norm(music['track'])!=keys[i]: return None
+        if parsed['artist_anchor'] or structured_catalog_anchor(entry,track,release) or norm(entry.get('artist'))==norm(artist): anchors.add(i)
+        display[i]=dict(track)
+        if close_duration(entry,track,8): strict[i]=track
+    if not 1<=len(anchors)<n or len(strict)*5<4*n: return None
+    return {'mapping':strict,'display':display,'positions':set(range(n)),'strong':n}
+
+
+def rc7_discography_candidates(api,artist,album,country):
+    """Bounded exact artist/album discovery, shared evidence not cover-dependent.
+    A capped or ambiguous artist/album result is not negative evidence.
+    """
+    rows=api('search',term=artist,media='music',entity='musicArtist',attribute='artistTerm',country=country,limit=20)
+    if len(rows)>=20: return None
+    ids={a.get('artistId') for a in rows if type(a.get('artistId')) is int and norm(a.get('artistName'))==norm(artist)}
+    if len(ids)!=1: return None
+    aid=next(iter(ids))
+    rows=api('lookup',id=aid,entity='album',country=country,limit=200)
+    if len(rows)>=200: return None
+    albums={a['collectionId']:a for a in rows if type(a.get('collectionId')) is int and a.get('artistId')==aid and norm(a.get('artistName'))==norm(artist) and album_key(a.get('collectionName'))==album_key(album)}
+    return albums if 1<=len(albums)<=3 else None
+
+
+def rc7_context_plan(entries,release):
+    """Independent album-level evidence with explicit provisional slots.
+
+    Complete exact-edition catalog, repeated structured album evidence, ordered
+    unique titles. A source artist array may include additional credited people
+    only with a matching primary name, source album/title and channel. That
+    evidence supports the album, not an assertion about all performers.
+    Omitted version labels never become strict recording matches. A single
+    explicitly labelled film can be kept as a playlist extra, not a catalog song.
+    """
+    n=len(entries); artist=credit(release); album=release.get('title','')
+    if (release.get('_source')!='itunes' or release.get('_catalog_incomplete') or not artist
+            or not 8<=n<=150 or not complete_catalog(release,n) or duplicate_positions(entries)
+            or any(not e or not e.get('id') for e in entries) or catalog_album_credit_conflict(entries,release)):
+        return None
+    tracks=sorted(release_tracks(release),key=lambda t:(int(t['disc']),int(t['number'])))
+    if sorted(int(m.get('position',1)) for m in release['media'])!=list(range(1,len(release['media'])+1)): return None
+    def key(v):
+        return norm(re.sub(r'\b(?:ft\.?|featuring|feat\.?)\s+', 'feat ',str(v or ''),flags=re.I))
+    def clean(raw):
+        parsed=catalog_title_parse(raw,artist)
+        song=parsed['title']
+        # Only known, balanced presentation phrases immediately before a
+        # guest credit may be removed from inside the title.
+        song=re.sub(r'\s*\(([^()]*)\)(?=\s+(?:ft\.?|feat\.?|featuring)\s)',lambda m:'' if presentation_phrase(m[1]) else m[0],song,flags=re.I)
+        if len(song)>2 and song[0]==song[-1] and song[0] in ('"',"'"):song=song[1:-1]
+        return song.strip(),parsed['artist_anchor']
+    def base(title):
+        # Composition evidence only; never strip arbitrary suffixes or remixes.
+        out=title
+        for _ in range(3):
+            a=terminal_annotation(out)
+            if not a or not re.fullmatch(r'(?:remaster(?:ed)?(?:\s+(?:19|20)\d{2})?|[a-z][a-z -]{0,40}\s+version|(?:feat\.?|ft\.?|featuring)\s+.+)',a[1],re.I):break
+            out=a[0]
+        return out
+    keys=[key(t['title']) for t in tracks]
+    if not all(keys) or len(set(keys))!=n:return None
+    display={}; strict={}; structured=set(); extras=set(); tight=set(); per_disc={}
+    for i,(e,t) in enumerate(zip(entries,tracks)):
+        if not cover_credit_compatible(e,t,release):return None
+        raw=e.get('title') or e.get('track') or ''; song,prefix=clean(raw); music=e.get('_source_music') or {}
+        if not isinstance(music,dict):return None
+        names=music.get('artists') or []; main=norm(artist); same_album=album_key(music.get('album'))==album_key(album) and bool(music.get('album'))
+        src_track=music.get('track'); src_key=key(src_track)
+        channel=any(norm(e.get(f))==main for f in ('channel','uploader'))
+        exact=key(song)==keys[i] or (not prefix and key(raw)==keys[i])
+        # Literal catalog title takes precedence, even if it looks decorated.
+        if key(raw) in keys and key(raw)!=keys[i]:return None
+        if names:
+            if not isinstance(names,list) or main not in {norm(v) for v in names}:return None
+            if any(norm(v) not in {main,norm(t['artist'])} for v in names):
+                if not (same_album and channel and src_key and src_key==key(song)):return None
+        if src_key and src_key!=key(song) and src_key!=keys[i]:return None
+        anchor=bool(same_album and src_key and (norm(music.get('artist'))==main or main in {norm(v) for v in names}))
+        if anchor:structured.add(i)
+        per_disc.setdefault(t['disc'],[]).append(i)
+        if exact:
+            if not close_duration(e,t,120):return None
+            if not close_duration(e,t,25) and not (prefix and channel):return None
+            display[i]=dict(t)
+            if close_duration(e,t,8):strict[i]=t
+            if close_duration(e,t,3):tight.add(i)
+            continue
+        # Explicit source film is never the song at that position, regardless
+        # of artist/album agreement. No canonical disc/track or genre for it.
+        if (prefix and not music and re.search(r'\b(?:studio|short|documentary)\s+film\s*$',song,re.I)
+                and not any(key(song)==k for k in keys) and not close_duration(e,t,25)
+                and not extras and n>=12 and len(release['media'])>=2):
+            extras.add(i);continue
+        composition=key(base(t['title']))
+        if not composition or key(song)!=composition or key(song) in keys or composition==keys[i]:return None
+        if not ((anchor and close_duration(e,t,2)) or (prefix and close_duration(e,t,25))):return None
+        rivals=[j for j,u in enumerate(tracks) if key(base(u['title']))==composition and close_duration(e,u,25)]
+        if rivals!=[i]:return None
+        # Do not silently add an unconfirmed mastering/version or guest label.
+        display[i]=dict(t,title=song)
+        if close_duration(e,t,3):tight.add(i)
+    if len(structured)*2<n or len(strict)*3<2*n or len(tight)*4<3*n:return None
+    if any(sum(i in tight for i in ix)*3<2*len(ix) for ix in per_disc.values()):return None
+    if len(display)+len(extras)!=n:return None
+    return {'mapping':strict,'display':display,'positions':set(display),'strong':len(strict),'extras':extras}
+
+
+def rc7_context_candidate(entries,release,legacy):
+    plan=rc7_context_plan(entries,release)
+    if not plan:return None
+    # Previously known matches must not map to a different catalog slot.
+    tracks=sorted(release_tracks(release),key=lambda t:(int(t['disc']),int(t['number'])))
+    if any(i not in plan['positions'] or t!=tracks[i] for i,t in legacy.items()):return None
+    return plan
+
+
 def catalog_first_plan(entries,release):
     """Exact ordered, uniquely named complete album; no heading-only match.
     Unknown/variant annotations may identify the composition, not the audio.
     No cross-edition or reordered fallback; legacy paths handle those cases.
     """
+    if release.get('_rc7_context_group'): return rc7_context_plan(entries,release)
+    if release.get('_rc7_ordered_group'): return rc7_ordered_plan(entries,release)
     n=len(entries); artist=credit(release); tracks=release_tracks(release)
     if not (release.get('_source')=='itunes' and artist and 5<=n<=150 and complete_catalog(release,n) and not duplicate_positions(entries) and all(e.get('id') for e in entries)): return None
     if catalog_album_credit_conflict(entries,release): return None
@@ -1278,6 +1434,17 @@ def apple_release(title, entries, *, country='DE'):
         if not accepted and artist and search_count<15 and len(albums)==1 and len(evaluated)==1:
             r,legacy,complete=evaluated[0]
             plan=catalog_first_plan(entries,r) if complete else None
+            if not plan and complete:
+                contextual=rc7_context_candidate(entries,r,legacy)
+                if contextual:
+                    r.update(_catalog_first_group=True,_rc7_context_group=True)
+                    print('RC7: unabhaengige Album- und Aufnahme-Evidenz bestaetigt.')
+                    return r,contextual['mapping']
+                candidate=rc7_ordered_plan(entries,r)
+                if candidate and all(candidate['display'].get(i)==t for i,t in legacy.items()):
+                    r.update(_catalog_first_group=True,_rc7_ordered_group=True)
+                    print('RC7: vollstaendige geordnete Katalogevidenz mit sparsamen Kuenstlerhinweisen.')
+                    return r,candidate['mapping']
             if plan and all(plan['mapping'].get(i)==t for i,t in legacy.items()):
                 r['_catalog_first_group']=True
                 print('Catalog-first: Albumgruppe durch vollstaendige Reihenfolge bestaetigt;',len(plan['mapping']),'Aufnahmen zugeordnet.')
@@ -1430,6 +1597,9 @@ def sparse_catalog_release(title, entries):
         r,mapping=apple_release(artist+' – '+album,entries,country=country)
         if not r: continue
         n=len(entries); tracks=release_tracks(r)
+        if (r.get('_rc7_ordered_group') or r.get('_rc7_context_group')) and norm(credit(r))==norm(artist) and album_key(r.get('title'))==album_key(album):
+            plan=catalog_first_plan(entries,r)
+            if plan and plan['mapping']==mapping: return r,mapping
         if (norm(credit(r))!=norm(artist) or album_key(r.get('title'))!=album_key(album)
             or len(tracks)!=n or len(r.get('media',[]))!=1 or r.get('_catalog_incomplete')
             or not complete_catalog(r,n) or (len(mapping)*4<3*n and not complete_contextual_album_identity(entries,r,mapping))
@@ -1895,6 +2065,13 @@ def postpilot_catalog_release(title,entries,*,country='DE'):
             hinted=next(iter(albums.values()))['artistName']
             rows=api('search',term=hinted+' '+album+' soundtrack',media='music',entity='album',country=country,limit=30)
             albums={a['collectionId']:a for a in rows if type(a.get('collectionId')) is int and norm(a.get('artistName'))==norm(hinted) and title_ok(a.get('collectionName',''))}
+        discography_recovered=False
+        if not albums and artist and not film and len(rows)<30:
+            recovered=rc7_discography_candidates(api,artist,album,country)
+            if recovered:
+                albums=recovered
+                discography_recovered=True
+                print('RC7: Katalogkandidaten aus exakter Kuenstlerdiskografie:',len(albums))
         if not albums or len(albums)>8 or len(rows)>=30: return None,{}
         # If the source names an exact edition, do not treat a differently
         # named deluxe edition as the exact edition. Full alternate-edition
@@ -1943,6 +2120,18 @@ def postpilot_catalog_release(title,entries,*,country='DE'):
             if not r.get('_catalog_incomplete') and complete_catalog(r,a.get('trackCount')) and not r['_genres']:
                 r['_genres']=unanimous_apple_track_genre(rows,cid,a.get('trackCount'))
                 if r['_genres']: r['_genre_evidence']='unanimous_apple_tracks'
+            if discography_recovered:
+                contextual=rc7_context_candidate(entries,r,{}) if not r.get('_catalog_incomplete') else None
+                if contextual and len(albums)==1:
+                    r.update(_catalog_first_group=True,_rc7_context_group=True)
+                    print('RC7: unabhaengige Diskografie-Evidenz bestaetigt.')
+                    return r,contextual['mapping']
+                candidate=rc7_ordered_plan(entries,r) if not r.get('_catalog_incomplete') else None
+                if candidate and len(albums)==1:
+                    r.update(_catalog_first_group=True,_rc7_ordered_group=True,_album_identity_only=True)
+                    print('RC7: vollstaendige Diskografie-Evidenz bestaetigt.')
+                    return r,candidate['mapping']
+                continue
             r['_postpilot_group']=True
             if film: r['_soundtrack_label']=title
             if len(release_tracks(r))==len(entries)+1 and not r.get('_catalog_incomplete'):
@@ -1952,7 +2141,19 @@ def postpilot_catalog_release(title,entries,*,country='DE'):
             positions,anchors,ordered,ok=postpilot_group_evidence(entries,r,mapping)
             if not film and not r.get('_catalog_incomplete') and complete_catalog(r,a.get('trackCount')) and album_key(r['title'])==album_key(album):
                 plan=catalog_first_plan(entries,r)
-                if plan and all(plan['mapping'].get(i)==t for i,t in mapping.items()) and not ok:
+                if not plan and not ok and artist and len(albums)==1:
+                    contextual=rc7_context_candidate(entries,r,mapping)
+                    if contextual:
+                        r.pop('_postpilot_group',None)
+                        r.update(_catalog_first_group=True,_rc7_context_group=True)
+                        return r,contextual['mapping']
+                sparse=False
+                if not plan and not ok and artist and len(albums)==1:
+                    candidate=rc7_ordered_plan(entries,r)
+                    if candidate and all(candidate['display'].get(i)==t for i,t in mapping.items()):
+                        plan=candidate; sparse=True
+                if plan and (sparse or all(plan['mapping'].get(i)==t for i,t in mapping.items())) and not ok:
+                    if sparse: r['_rc7_ordered_group']=True
                     r.pop('_postpilot_group',None); r['_catalog_first_group']=True
                     mapping=plan['mapping']; positions=plan['positions']; ordered=len(positions); ok=True
             print('Erweiterte Album-Evidenz:',credit(r),'–',r['title'],f'{len(positions)}/{len(entries)} Kontexttitel; {ordered} Positionen; {len(anchors)} Kuenstleranker; {len(mapping)} strikt')
@@ -1973,6 +2174,29 @@ def postpilot_catalog_release(title,entries,*,country='DE'):
     except Exception as exc:
         print('Erweiterte Katalogsuche nicht verfuegbar:',exc)
         return None,{}
+
+
+
+def rc7_catalog_recovery(title, entries, release, mapping):
+    """Shared final Apple resolver. A cover alone must not end the search.
+    Existing confirmed identities and conflicting editions are never replaced.
+    """
+    if release and not release.get('_cover_only'):
+        return release, mapping
+    candidate, proposed = postpilot_catalog_release(title, entries)
+    if not candidate:
+        return release, mapping
+    if release:
+        if (candidate.get('id') != release.get('id') or norm(credit(candidate)) != norm(credit(release))
+                or album_key(candidate.get('title')) != album_key(release.get('title'))
+                or not candidate.get('_catalog_first_group')):
+            return release, mapping
+        plan = catalog_first_plan(entries, candidate)
+        tracks = sorted(release_tracks(candidate), key=lambda t: (int(t['disc']), int(t['number'])))
+        if not plan or any(i not in plan['positions'] or t != tracks[i] for i,t in mapping.items()):
+            return release, mapping
+        print('RC7: Cover-Kandidat durch unabhaengige Album-Evidenz bestaetigt.')
+    return candidate, proposed
 
 
 def normalize_genres(values):
@@ -2850,6 +3074,53 @@ def album_metadata_positions(entries, release, mapping):
     return positions
 
 
+def album_sort_layout(entries, release, mapping):
+    """Complete ordered catalog layout, independently of recording status.
+
+    Never infer a disc from one matched song, an artwork-only catalog, an
+    unconfirmed edition or a group containing non-catalog extras.
+    """
+    if not release or any(release.get(k) for k in ('_cover_only','_edition_unconfirmed','_catalog_incomplete','_catalog_edition_ambiguous','_playlist_group','_soundtrack_group')): return {}
+    n=len(entries)
+    if not n or duplicate_positions(entries) or any(not e or not e.get('id') for e in entries) or not complete_catalog(release,n): return {}
+    try:
+        tracks=sorted(release_tracks(release),key=lambda t:(int(t['disc']),int(t['number'])))
+        discs={}
+        for t in tracks: discs.setdefault(int(t['disc']),[]).append((int(t['number']),int(t['total'])))
+        if sorted(discs)!=list(range(1,len(discs)+1)): return {}
+        if any(rows!=[(i,len(rows)) for i in range(1,len(rows)+1)] for rows in discs.values()): return {}
+        if any(i<0 or i>=n or t!=tracks[i] for i,t in mapping.items()): return {}
+        if release.get('_catalog_first_group'):
+            plan=catalog_first_plan(entries,release)
+            if not plan or plan.get('extras') or plan['positions']!=set(range(n)) or plan['mapping']!=mapping: return {}
+            if any(tuple(plan['display'][i][k] for k in ('disc','number','total'))!=tuple(t[k] for k in ('disc','number','total')) for i,t in enumerate(tracks)): return {}
+        elif set(mapping)!=set(range(n)):
+            if album_metadata_positions(entries,release,mapping)!=set(range(n)): return {}
+            if len(discs)>1 and not display_disc_plan(entries,release,mapping): return {}
+        return {i:{'discnumber':t['disc'],'tracknumber':t['number'],'tracktotal':t['total']} for i,t in enumerate(tracks)}
+    except (ValueError,TypeError,KeyError,IndexError): return {}
+
+
+def album_sort_missing(layout, rows, release):
+    """Plan missing disc fields only, after validating *every* local slot.
+    No overwrites of an explicit disc, track, title, genre or recording verdict.
+    """
+    if not layout or set(rows)!=set(layout): return {}
+    proposed={}
+    for i,expected in layout.items():
+        row=rows[i]
+        if not row.get('trusted'): return {}
+        tags=row['tags']
+        if len(tags.get('albumartist',[]))!=1 or norm(tags['albumartist'][0])!=norm(credit(release)): return {}
+        if len(tags.get('album',[]))!=1 or album_key(tags['album'][0])!=album_key(release.get('title')): return {}
+        if tags.get('tracknumber')!=[expected['tracknumber']]: return {}
+        if tags.get('tracktotal') and tags['tracktotal']!=[expected['tracktotal']]: return {}
+        disc=tags.get('discnumber',[])
+        if disc and disc!=[expected['discnumber']]: return {}
+        if not disc: proposed[i]=expected['discnumber']
+    return proposed
+
+
 def album_genre_positions(entries,release,mapping):
     if not release or not album_genre_plan(release,entries,mapping): return set(mapping)
     return album_metadata_positions(entries,release,mapping)
@@ -3057,8 +3328,8 @@ def _run(fmt,url,metadata_only=False,album_artist=None,album_title=None,cookiefi
             if not release: release,mapping=discover_album(entries,lookup_title)
         if not release and musicbrainz_enabled():
             release,mapping=select_release(lookup_title,entries)
-    if not manual_group and not soundtrack and not release:
-        release,mapping=postpilot_catalog_release(title,entries)
+    if not manual_group and not soundtrack and (not release or release.get('_cover_only')):
+        release,mapping=rc7_catalog_recovery(title,entries,release,mapping)
     if not manual_group and not release and source_context:
         release,mapping=edition_group_release(source_context[0],source_context[1],entries,source_context[2])
     # Catalog failure must not discard independent artist evidence. This fallback
@@ -3136,8 +3407,30 @@ def _run(fmt,url,metadata_only=False,album_artist=None,album_title=None,cookiefi
     genre_positions=album_metadata_positions(meta_entries,release,mapping) if genres else set(mapping)
     display_order=display_disc_plan(meta_entries,release,mapping)
     catalog_plan=catalog_first_plan(meta_entries,release) if release and release.get('_catalog_first_group') else None
+    playlist_disc='1'
+    if catalog_plan and catalog_plan.get('extras') and fmt=='flac':
+        # Respect an already reviewed source-order layout without disc tags.
+        # Conflicting protected layouts require review, never a partial rewrite.
+        from mutagen.flac import FLAC
+        try:
+            protected=set(); disc_values=set(); all_discs={}
+            for i,p in files.items():
+                rec=state['tracks'][file_key(i,entries[i])]; f=FLAC(p)
+                d=tuple(f.get('discnumber',[])); all_discs[i]=d
+                if reviewed_metadata_protected(p,fmt,rec) or manual_tags_changed(p,fmt,rec) or (preserve_verified and rec.get('tag_status')!='provisional' and confirmed_tags(p,fmt)):
+                    protected.add(i); disc_values.add(d)
+                    if f.get('tracknumber')!=[str(i+1)] or f.get('tracktotal')!=[str(len(entries))] or d not in ((),('1',)):
+                        raise ValueError('Geschuetzte Playlist-Reihenfolge weicht ab')
+            if len(disc_values)>1: raise ValueError('Geschuetzte Discnummern uneinheitlich')
+            if disc_values=={()}:
+                if any(d for i,d in all_discs.items() if i not in protected): raise ValueError('Vorhandene Discnummer erfordert Pruefung')
+                playlist_disc=''
+        except Exception as exc:
+            playlist_disc=None; tag_errors.append('Playlist-Sortierung: '+str(exc))
     for i,p in files.items():
         e=meta_entries[i]; record=state['tracks'][file_key(i,entries[i])]
+        if playlist_disc is None:
+            pending_meta.append(p.name); continue
         if not manual_group and reviewed_metadata_protected(p,fmt,record):
             if record.get('tag_status')=='provisional': pending_meta.append(p.name)
             print('  Gepruefte Bibliotheksmetadaten erhalten:',p.name); tagged+=1; continue
@@ -3198,6 +3491,13 @@ def _run(fmt,url,metadata_only=False,album_artist=None,album_title=None,cookiefi
         if status == 'provisional':
             provisional_disc(tags, release)
             if not catalog_plan and i in display_order: tags.update(display_order[i])
+        # For a context-confirmed playlist with non-catalog extras, use a
+        # single virtual display disc in source order. Catalog recording
+        # evidence and original release disc layout remain unchanged.
+        if catalog_plan and catalog_plan.get('extras') and status!='preserved':
+            tags.update(tracknumber=str(i+1),tracktotal=str(len(entries)))
+            if playlist_disc: tags['discnumber']=playlist_disc
+            else: tags.pop('discnumber',None)
         if (soundtrack and (not release or release.get('_soundtrack_group'))) or (release and release.get('_playlist_group')):
             tags.update(tracknumber=str(i+1),tracktotal=str(len(entries)),discnumber='1')
         if release and len(release.get('media',[]))==1 and len(mapping)==len(release_tracks(release)) and len(mapping)<len(entries) and set(mapping)==set(range(len(mapping))) and all(t['number']==str(j+1) for j,t in mapping.items()):
@@ -3228,6 +3528,31 @@ def _run(fmt,url,metadata_only=False,album_artist=None,album_title=None,cookiefi
             print('Tags OK:',p.name)
         except Exception as exc: tag_errors.append(f'{p.name}: {exc}')
         save_json(statepath,state)
+    # Reconcile a complete coherent group after per-track updates. Reviewed
+    # files may receive a missing display disc only; no other reviewed field
+    # or existing explicit position is changed. An unresolved album is skipped.
+    sort_reconciled=0
+    if fmt=='flac' and not manual_group and not tag_errors and len(files)==len(entries):
+        layout=album_sort_layout(meta_entries,release,mapping)
+        if layout:
+            from mutagen.flac import FLAC
+            rows={}
+            try:
+                for i,p in files.items():
+                    rec=state['tracks'][file_key(i,entries[i])]; st=p.stat(); stamp=[st.st_size,st.st_mtime_ns]
+                    f=FLAC(p); rows[i]={'tags':{k.lower():list(v) for k,v in (f.tags or {}).items()},'trusted':rec.get('file')==p.name and rec.get('stamp')==stamp and bool(rec.get('tag_signature',{}).get('tags')) and not p.is_symlink()}
+                corrections=album_sort_missing(layout,rows,release)
+                for i,disc in corrections.items():
+                    p=files[i]; rec=state['tracks'][file_key(i,entries[i])]
+                    if rec.get('stamp')!=[p.stat().st_size,p.stat().st_mtime_ns]: raise ValueError('Sortierziel wurde geaendert')
+                    tag_atomic(p,{'discnumber':disc},None,fmt)
+                    rec['tag_signature']['tags']['discnumber']=disc
+                    rec['stamp']=[p.stat().st_size,p.stat().st_mtime_ns]
+                    if reviewed_metadata_protected(p,fmt,rec):
+                        marker=rec['rc6_review_update']; marker['fields']=list(dict.fromkeys(marker['fields']+['discnumber']))
+                    save_json(statepath,state); sort_reconciled+=1
+                if sort_reconciled: print('Albumweite Disc-Sortierung ergaenzt:',sort_reconciled)
+            except Exception as exc: tag_errors.append('Album-Sortierung: '+str(exc))
     print(f'\nAUDIO: {len(files)}/{len(entries)} lokal. Tags: {tagged}.')
     print('Album:',release['title'] if release else ('vorlaeufige Quellzuordnung: '+source_context[0]+' – '+source_context[1] if source_context else 'vorlaeufige Playlist-Gruppierung'))
     print('Cover:', ('Cover verwandter Edition verfuegbar; exaktes Editionscover ausstehend' if primary_related else 'offizielle Bildquelle verfuegbar') if cover else (('Cover verwandter Edition verfuegbar; exaktes Editionscover ausstehend' if fallback_edition.get('related') else 'separate offizielle Bildquelle verfuegbar; nur passende Titel') if fallback_cover else ('offizielles Cover ausstehend; quadratisches Playlist-Vorschaubild verfuegbar' if preview else 'offizielles Cover ausstehend')))
@@ -3235,7 +3560,7 @@ def _run(fmt,url,metadata_only=False,album_artist=None,album_title=None,cookiefi
     for label,items in [('Fehlende Titel',failures),('Metadaten ausstehend',pending_meta),('Nicht einzeln verifiziert',extras),('Tag-Fehler',tag_errors)]:
         if items: print(label+':\n  '+'\n  '.join(items))
     album_complete=album_validation(entries,release,mapping,files)
-    state['last_summary']={'version':VERSION,'audio_local':len(files),'playlist_count':len(entries),'catalog_verified':album_complete,'catalog_title_matches':len(mapping),'genre_source_values':genres,'files_with_genre':sum(bool(read_genres(p,fmt)) for p in files.values()),'missing':failures,'pending_metadata':pending_meta,'tag_errors':tag_errors}
+    state['last_summary']={'version':VERSION,'audio_local':len(files),'playlist_count':len(entries),'catalog_verified':album_complete,'catalog_title_matches':len(mapping),'genre_source_values':genres,'files_with_genre':sum(bool(read_genres(p,fmt)) for p in files.values()),'missing':failures,'pending_metadata':pending_meta,'tag_errors':tag_errors,'sort_reconciled':sort_reconciled}
     save_json(statepath,state)
     summary=state['last_summary']
     missing_details=[]
@@ -3616,17 +3941,20 @@ def probe_genre_catalog(playlist_id,fmt='flac'):
         title=state.get('title',''); context=source_album_context(title,entries)
         hint=context[0]+' – '+context[1] if context else search_title(title,entries)
         release,mapping=apple_release(hint,entries)
+        release,mapping=rc7_catalog_recovery(title,entries,release,mapping)
         base=album_genre_plan(release,entries,mapping)
         eligible=bool(release and album_metadata_positions(entries,release,mapping)==set(range(len(entries))) and genre_identity(release,base))
     reviewed=reviewed_genre_record(release,base) if eligible else None
     found=wikidata_genres(release,base,playlist_id=playlist_id) if eligible and not reviewed and wikidata_enabled() else None
     result={'version':VERSION,'mode':'READ_ONLY','default_enabled':wikidata_enabled(),
             'eligible':eligible,'album':(release or {}).get('title'),'artist':credit(release) if release else '',
-            'apple_genres':base,'proposed_tags':genre_fields(reviewed['values'] if reviewed else found['values'] if found else base),
+            'apple_genres':base,'album_metadata_positions':len(album_metadata_positions(entries,release,mapping)),
+            'playlist_entries':len(entries),'catalog_id':(release or {}).get('id'),
+            'proposed_tags':genre_fields(reviewed['values'] if reviewed else found['values'] if found else base),
             'wikidata_item':found['item'] if found else None,'genre_id':found['genre_id'] if found else None,
             'status':'REVIEWED_EVIDENCE_FOUND' if reviewed else 'REFINEMENT_FOUND' if found else 'APPLE_FALLBACK' if base else 'NO_GENRE_EVIDENCE','audio_downloads':0,'tag_writes':0}
     print(json.dumps(result,ensure_ascii=False))
-    return 0
+    return 0 if base and album_metadata_positions(entries,release,mapping) else 2
 
 
 def main():
