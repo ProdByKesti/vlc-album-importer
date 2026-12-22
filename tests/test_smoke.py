@@ -4,7 +4,7 @@ import vlc_import as m
 
 class ImporterSmokeTests(unittest.TestCase):
     def test_release_version(self):
-        self.assertEqual(m.VERSION, '2.2.1-rc6')
+        self.assertEqual(m.VERSION, '2.2.1-rc7-dev1')
 
     def test_playlist_url(self):
         self.assertEqual(m.canonical_url('https://music.youtube.com/playlist?list=PLsynthetic'),
