@@ -76,4 +76,4 @@ The expected SHA-256 of `vlc_import.py` is in `SHA256SUMS`.
 
 ## License
 
-License selection is pending the repository owner's approval. MIT is proposed for the original project code only; upstream dependencies retain their own licenses. Do not treat this private draft as a licensed public release yet.
+The original project code and documentation are licensed under the [MIT License](LICENSE). Upstream dependencies retain their own licenses. Third-party music, artwork and service data are not covered by this license.
