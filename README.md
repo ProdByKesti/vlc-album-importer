@@ -42,7 +42,7 @@ Requirements: full [a-Shell](https://github.com/holzschu/a-shell), VLC for iOS, 
 
 ## Apple Shortcuts
 
-The original shortcut, **Album Herunterladen** (Download Album), has been inspected from its signed workflow export. It uses seven actions and does not embed an account, password, playlist URL or absolute personal directory path.
+The original shortcut, **Album Download**, has been inspected from its signed workflow export. It uses seven actions and does not embed an account, password, playlist URL or absolute personal directory path.
 
 After completing the a-Shell setup above:
 
@@ -56,7 +56,7 @@ The shortcut does **not** execute the command automatically. It uses Base64 to t
 ### Install from a release asset
 
 1. Open the [RC6 release](https://github.com/ProdByKesti/vlc-album-importer/releases/tag/v2.2.1-rc6) on your iPhone and expand **Assets**.
-2. If `Album Herunterladen.shortcut` is listed, download it and open it in the Shortcuts app.
+2. If `Album Download.shortcut` is listed, download it and open it in the Shortcuts app.
 3. Review its actions and add the shortcut. Complete the a-Shell and VLC setup above before using it.
 
 The file must be exported by its creator with sharing set to **Anyone**. No iCloud sharing link is required. If iOS rejects the signature or the file is unavailable, use the manual instructions below. Installation on another iPhone has not yet been independently verified.
