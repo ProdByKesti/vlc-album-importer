@@ -4,6 +4,13 @@ Local playlist/album import and catalog-first music tagging for VLC on iOS, usin
 
 **Current pre-release:** `2.2.1-rc6`. The Python file is byte-identical to the candidate validated on the original iPhone. This is an independent project, not affiliated with VLC, Apple, YouTube or a-Shell.
 
+## Downloads
+
+- [RC6 Python importer](https://raw.githubusercontent.com/ProdByKesti/vlc-album-importer/v2.2.1-rc6/vlc_import.py) — save as `vlc_import.py`.
+- [Release and assets](https://github.com/ProdByKesti/vlc-album-importer/releases/tag/v2.2.1-rc6) — source archives and any separately attached Apple Shortcut file.
+
+The Apple Shortcut is a separate `.shortcut` release asset, not part of GitHub's automatically generated source ZIP or TAR.GZ archives. If the shortcut is not listed under Assets, use the manual setup below.
+
 ## Features
 
 - FLAC, WAV and MP3 output; ordered filenames and disc/track tags when supported by the evidence.
@@ -46,6 +53,14 @@ After completing the a-Shell setup above:
 
 The shortcut does **not** execute the command automatically. It uses Base64 to transport the shared URL without shell-quoting problems; Base64 is not encryption. It replaces the existing clipboard contents.
 
+### Install from a release asset
+
+1. Open the [RC6 release](https://github.com/ProdByKesti/vlc-album-importer/releases/tag/v2.2.1-rc6) on your iPhone and expand **Assets**.
+2. If `Album Herunterladen.shortcut` is listed, download it and open it in the Shortcuts app.
+3. Review its actions and add the shortcut. Complete the a-Shell and VLC setup above before using it.
+
+The file must be exported by its creator with sharing set to **Anyone**. No iCloud sharing link is required. If iOS rejects the signature or the file is unavailable, use the manual instructions below. Installation on another iPhone has not yet been independently verified.
+
 ### Recreate the shortcut manually
 
 Enable the share sheet for URLs in the shortcut settings, then add these actions in order:
@@ -64,7 +79,7 @@ Enable the share sheet for URLs in the shortcut settings, then add these actions
 6. **Copy to Clipboard:** copy the text from step 5.
 7. **Open App:** choose a-Shell (full version).
 
-A public, installable shortcut link or binary has not yet been added. The original signed export contains Apple signing metadata; its signature and sharing eligibility on another device have not been independently verified. The manual setup and command-line instructions remain available without that export.
+The manual setup and command-line instructions remain available independently of the signed export.
 
 ## Read-only diagnostics and metadata-only mode
 
