@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.1-rc8-v10 (release candidate)
+
+- Refine presentation-only title suffixes and collaboration prefixes while preserving guest credits and recording qualifiers.
+- Add read-only title audits, external playlist comparisons and bounded catalog diagnostics with automatic JSON reports.
+- Add conservative album identity fallback without treating uncertain editions as verified recordings.
+- Integrate approved-plan FLAC TITLE-only repair with same-version source binding, preflight checks, per-file atomic replacement and audio-integrity verification.
+- Validated the exact installed candidate on the original iPhone: 26 title corrections across two stages, zero remaining eligible proposals, verified rollback. Local regression and repair tests passed (224 + 12). Catalog coverage and independent device validation remain limited; 13 ambiguous files and protected titles are not automatically repaired.
+
+
 ## 2.2.1
 
 - Improved catalog-first ordered evidence and bounded artist-discography discovery.

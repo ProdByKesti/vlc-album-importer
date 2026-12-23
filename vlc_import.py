@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VLC Album Importer 2.2.1-rc7-v2 – a-Shell foreground, yt-dlp + Mutagen."""
+"""VLC Album Importer 2.2.1-rc8-v10 – a-Shell foreground, yt-dlp + Mutagen."""
 import argparse
 import os
 import shutil
@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs, urlencode
 from urllib.request import Request, urlopen
 
-VERSION = '2.2.1-rc7-v2'
+VERSION = '2.2.1-rc8-v10'
 UA = 'VLCAlbumImporter/'+VERSION+' (personal local music tagger)' + (' (' + os.environ['VLC_IMPORT_CONTACT'] + ')' if os.environ.get('VLC_IMPORT_CONTACT') else '')
 MB = 'https://musicbrainz.org/ws/2/'
 FORMATS = ('flac', 'wav', 'mp3')
@@ -247,6 +247,115 @@ def display_source_title(title, artist='', album=''):
         if len(parts)>1 and norm(parts[-1]) in {norm(album),norm(edition_base(album))}:
             title=' - '.join(parts[:-1]).strip()
     return title
+
+
+
+def refine_source_display_title(title, artist, album, entry, entries):
+    """Additional presentation-only cleanup. Never use for catalog matching.
+
+    Require the original source title to corroborate a proposed change. Exact
+    catalog titles and recording evidence are deliberately handled elsewhere.
+    """
+    if not isinstance(title, str) or not title.strip() or not artist or not album:
+        return title
+    if not isinstance(entry, dict) or not isinstance(entries, list):
+        return title
+    raw = str(entry.get('title') or '').strip()
+    if not raw or not entry.get('id') or sum(e.get('id') == entry['id'] for e in entries) != 1:
+        return title
+    if entry.get('track'):  # structured source title is stronger than presentation text
+        return title
+    # Reviewed, identity-bound exceptional music-video presentation title.
+    reviewed = "Radiohead ALL I NEED video for MTV's EXIT CAMPAIGN"
+    if (entry['id'] == 'DV1hQSt2hSE' and norm(artist) == 'radiohead'
+            and album_key(album) == album_key('In Rainbows')
+            and raw == reviewed and title == reviewed):
+        return 'All I Need'
+    # Existing collaboration context may already prove a safer display than
+    # the old stored provisional title. Reuse it for legacy titles as well as
+    # new imports, but only with exact source correspondence and album evidence.
+    if display_source_title(raw, artist, album) == title:
+        context = collaboration_source_context(album, entries)
+        if (context and norm(context[0]) == norm(artist)
+                and album_key(context[1]) == album_key(album)):
+            index = next(i for i, e in enumerate(entries) if e.get('id') == entry['id'])
+            proposed = context[2][index]['title']
+            if proposed and proposed != title:
+                return proposed
+    # Generic cases require an explicit artist prefix and exact correspondence
+    # with the existing display pipeline. Do not edit unrelated manual titles.
+    prefix = r'^' + re.escape(artist.strip()) + r'\s+[-–—]\s+'
+    # A recording qualifier and a presentation label can share parentheses.
+    # Keep the qualifier verbatim, removing only the exact terminal video label.
+    # Require exact source/display agreement, or independently corroborated
+    # collaboration context. Never use this for recording matching.
+    mixed = (r'\((?P<qualifier>(?:remix|live|acoustic|instrumental|demo|reprise|remaster(?:ed)?|'
+             r'extended mix|club mix|radio edit)\b[^()\[\]]*?)\s+[-–—]\s+'
+             r'Official (?:Audio|Video|Music Video|Lyric Video|Lyrics Video|HD Video|4K Video|UHD Video|Audio Stream)\)')
+    groups=list(re.finditer(mixed,title,re.I)); raw_groups=list(re.finditer(mixed,raw,re.I))
+    if len(groups)==len(raw_groups)==1 and groups[0].group(0)==raw_groups[0].group(0):
+        authorized=bool(re.match(prefix,raw,re.I) and display_source_title(raw,artist,album)==title)
+        if not authorized:
+            context=collaboration_source_context(album,entries)
+            if context and norm(context[0])==norm(artist) and album_key(context[1])==album_key(album):
+                index=next(i for i,e in enumerate(entries) if e.get('id')==entry['id'])
+                authorized=bool(context[2][index]['title']==title and collaboration_display_title(raw,artist,album)==title)
+        if authorized and title[:groups[0].start()].strip():
+            proposed=title[:groups[0].start()]+'('+groups[0].group('qualifier').rstrip()+')'+title[groups[0].end():]
+            return proposed
+    if not re.match(prefix, raw, re.I) or display_source_title(raw, artist, album) != title:
+        return title
+    # The presentation label may precede the recording qualifier. Keep the
+    # entire qualifier; do not strip clean/explicit or change recording matches.
+    reverse_mixed = (r'\(Official (?:Audio|Video|Music Video|Lyric Video|Lyrics Video|HD Video|4K Video|UHD Video|Audio Stream)'
+                     r'\s+[-–—]\s+(?P<qualifier>(?:clean version|explicit version|remix|live|acoustic|instrumental|demo|reprise|remaster(?:ed)?|extended mix|club mix|radio edit)\b[^()\[\]]*)\)')
+    groups=list(re.finditer(reverse_mixed,title,re.I)); raw_groups=list(re.finditer(reverse_mixed,raw,re.I))
+    if len(groups)==len(raw_groups)==1 and groups[0].group(0)==raw_groups[0].group(0) and title[:groups[0].start()].strip():
+        g=groups[0]
+        return title[:g.start()]+'('+g.group('qualifier').strip()+')'+title[g.end():]
+    # Explicit video-presentation label immediately before a terminal guest
+    # credit. Keep the entire guest credit and any recording qualifier.
+    # This is display-only, with the same exact source/artist guards above.
+    guest_label = (r'\s+\((?:Official (?:Audio|Video|Music Video|Lyric Video|Lyrics Video|'
+                   r'HD Video|4K Video|UHD Video|Audio Stream))\)'
+                   r'(?=\s+(?:feat\.?|ft\.?|featuring)\s+\S)')
+    proposed = re.sub(guest_label, '', title, count=1, flags=re.I).strip()
+    if proposed != title and proposed and re.search(guest_label, raw, re.I):
+        return proposed
+    # A redundant '(Audio) (Official Audio)' is unambiguous presentation
+    # evidence. A lone '(Audio)' is not sufficient for this new rule.
+    if re.search(r'\s+\(Audio\)\s+\(Official Audio\)\s*$', raw, re.I):
+        proposed = re.sub(r'\s+\(Audio\)\s*$', '', title, flags=re.I).strip()
+        return proposed or title
+    # A repeated exact album suffix on separate, artist-prefixed source titles
+    # is album-presentation evidence, not a recording-version designation.
+    # Do not generalize to deluxe/edition aliases, or version-like album names.
+    if re.search(r'\b(?:live|remix|mix|edit|version|demo|acoustic|instrumental|remaster(?:ed)?|reprise|deluxe|edition|session|mono|stereo|unplugged|sped|slowed|radio|extended|alternate|alternative|bonus|take)\b', album, re.I):
+        return title
+    suffix = r'\s+\(' + re.escape(album.strip()) + r'\)\s*$'
+    if not re.search(suffix, title, re.I) or not re.search(suffix, raw, re.I):
+        return title
+    support = {e.get('id') for e in entries if e.get('id') and not e.get('track')
+               and re.match(prefix, str(e.get('title') or ''), re.I)
+               and re.search(suffix, str(e.get('title') or ''), re.I)}
+    if len(support) < 3:
+        return title
+    proposed = re.sub(suffix, '', title, flags=re.I).strip()
+    if not proposed or norm(proposed) == norm(album):
+        return title
+    return proposed
+
+
+def finalize_display_title(tags, status, entries, i, *, catalog_plan=None,
+                           catalog_display_title_assigned=False, soundtrack=None, manual_group=False):
+    """The regular import's existing two-stage display-only rules, shared with read-only probes."""
+    if status == 'provisional' and not catalog_plan and tags.get('albumartist') and norm(tags['albumartist'])!='variousartists' and i not in duplicate_positions(entries):
+        tags['title']=display_source_title(tags.get('title'),tags['albumartist'],tags.get('album')) or tags['title']
+    if (status == 'provisional' and not catalog_plan and not catalog_display_title_assigned
+            and not soundtrack and not manual_group and tags.get('albumartist')
+            and norm(tags['albumartist']) != 'variousartists' and i not in duplicate_positions(entries)):
+        tags['title']=refine_source_display_title(tags.get('title'),tags['albumartist'],tags.get('album'),entries[i],entries)
+    return tags
 
 
 def source_credit_parts(value):
@@ -1381,7 +1490,7 @@ def unanimous_apple_track_genre(rows,collection_id,expected):
     return values[0] if values and len(values[0])==1 and all(v==values[0] for v in values) else []
 
 
-def apple_release(title, entries, *, country='DE'):
+def apple_release(title, entries, *, country='DE', evaluated_out=None):
     artist,album=album_guess(title)
     try:
         def api(endpoint, **params):
@@ -1389,6 +1498,17 @@ def apple_release(title, entries, *, country='DE'):
         albums=api('search',term=(artist+' '+album).strip(),entity='album',country=country,limit=15)
         search_count=len(albums)
         albums=[a for a in albums if (not artist or norm(a.get('artistName'))==norm(artist)) and a.get('artistName') and album_key(a.get('collectionName'))==album_key(album)]
+        # Query-only retry: the plus is retained in the edition filter.
+        if not albums and search_count < 15 and artist and album.rstrip().endswith('+'):
+            base=album.rstrip()[:-1].rstrip()
+            if base:
+                rows=api('search',term=artist+' '+base,entity='album',country=country,limit=15)
+                candidates=[a for a in rows if norm(a.get('artistName'))==norm(artist)
+                    and str(a.get('collectionName') or '').rstrip().endswith('+')
+                    and album_key(a.get('collectionName'))==album_key(album)]
+                if len(rows)<15 and 1<=len(candidates)<=2:
+                    albums=candidates; search_count=len(rows)
+                    print('iTunes: Suchvariante ohne Pluszeichen; Edition mit Pluszeichen beibehalten.')
         albums.sort(key=lambda a:abs((a.get('trackCount') or 0)-len(entries)))
         accepted=[]; cover_candidates=[]; identity_candidates=[]; evaluated=[]
         print('iTunes: passende Albumnamen:',len(albums))
@@ -1426,6 +1546,8 @@ def apple_release(title, entries, *, country='DE'):
             if complete and artist and n==len(entries) and n>=5 and len(mapping)/n>=0.7 and all(t['number']==str(i+1) and t['disc']=='1' for i,t in mapping.items()) and r['_artwork']:
                 cover_candidates.append((r,mapping))
             if complete and (len(mapping)==n and n/len(entries)>=.8 and (artist or n>=3) or artist and n==len(entries) and n>=10 and len(mapping)==n-1 and all(t['number']==str(i+1) and t['disc']=='1' for i,t in mapping.items())): accepted.append((r,mapping))
+        if evaluated_out is not None and search_count<15 and len(evaluated)==len(albums):
+            evaluated_out.extend(evaluated)
         if artist and search_count<15 and len(evaluated)==len(albums)>1:
             equivalent=catalog_equivalent_editions(evaluated,entries)
             if equivalent:
@@ -2177,6 +2299,134 @@ def postpilot_catalog_release(title,entries,*,country='DE'):
 
 
 
+def channel_catalog_hint(pid, title, entries):
+    """Search hint only: never assign artist or recording from uploader alone."""
+    from collections import Counter
+    if not pid.startswith('OLAK5uy_') or not 3<=len(entries)<=150 or duplicate_positions(entries): return None
+    if any(not e.get('id') or not e.get('title') for e in entries): return None
+    heading=clean_title(title)
+    if re.search(r'\b(?:playlist|compilation|various artists|mix|shuffle|greatest hits)\b',heading,re.I): return None
+    a,album=album_guess(heading)
+    if a and norm(a) not in {'album','fullalbum'}: return None
+    if not album: return None
+    names={}; votes=Counter()
+    for e in entries:
+        u=e.get('uploader'); c=e.get('channel')
+        if not isinstance(u,str) or not isinstance(c,str) or norm(u)!=norm(c): return None
+        name=re.sub(r'\s+-\s+Topic$', '', c).strip(); key=norm(name)
+        if not key or key in {'album','music','unknown','variousartists','playlist'} or len(name)>100: return None
+        names.setdefault(key,name); votes[key]+=1
+    key,count=votes.most_common(1)[0]
+    if count*10<len(entries)*9: return None
+    prefixes=[]
+    for e in entries:
+        raw=display_source_title(e.get('title')); parts=re.split(r'\s+[-–—]\s+',raw,maxsplit=1)
+        if len(parts)==2 and all(parts): prefixes.append(parts[0])
+    matching=[p for p in prefixes if norm(p)==key or norm(p)+'music'==key]
+    # A channel suffix such as Music is only resolved with repeated title credits.
+    artist=matching[0] if len(matching)>=3 and len({norm(p) for p in matching})==1 else names[key]
+    if any(norm(p)!=norm(artist) for p in prefixes): return None
+    if count!=len(entries):
+        if len(matching)<3: return None
+        if any(norm(re.sub(r'\s+-\s+Topic$', '', e['channel']))!=key and not e['channel'].endswith(' - Topic') for e in entries): return None
+    if any(e.get('artist') and norm(e['artist'])!=norm(artist) for e in entries): return None
+    return artist,album
+
+
+def channel_consensus_provisional(artist,album,entries,evaluated):
+    """All returned exact editions agree on a complete source sequence.
+
+    This is artist/album display evidence only. No release, track mapping,
+    artwork, genre, date or catalog ID is selected by this function.
+    """
+    if not 2<=len(evaluated)<=2 or len(entries)<3 or duplicate_positions(entries): return None
+    if any(not e.get('id') or not e.get('title') or norm(e.get('channel'))!=norm(artist)
+           or norm(e.get('uploader'))!=norm(artist) for e in entries): return None
+    signatures=[]; ids=set(); n=len(entries)
+    for r,m,complete in evaluated:
+        if not complete or not r.get('id') or r['id'] in ids or norm(credit(r))!=norm(artist) or album_key(r.get('title'))!=album_key(album): return None
+        if len(r.get('media',[]))!=1 or not complete_catalog(r,n) or catalog_album_credit_conflict(entries,r): return None
+        ids.add(r['id']); tracks=sorted(release_tracks(r),key=lambda t:int(t['number']))
+        if len(m)!=n: return None
+        for i,(e,t) in enumerate(zip(entries,tracks)):
+            if m.get(i)!=t or t['disc']!='1' or t['number']!=str(i+1) or not close_duration(e,t,8) or not cover_credit_compatible(e,t,r): return None
+            if norm(e.get('track') or e.get('title'))!=norm(t['title']): return None
+        signatures.append(tuple((t['title'],t['artist'],t['length']) for t in tracks))
+    if signatures[0]!=signatures[1]: return None
+    return artist,album,[dict(e,title=e.get('track') or e['title']) for e in entries]
+
+
+def channel_live_heading_provisional(artist,album,entries):
+    """Discover an explicitly live album heading without selecting an edition.
+    Only complete, ordered exact audio evidence can support provisional grouping.
+    An extra catalog item must be explicitly identified as a music video.
+    """
+    if not artist or len(entries)<3 or duplicate_positions(entries) or re.search(r'\(Live\)$',album,re.I): return None
+    if any(not e.get('id') or not e.get('title') or norm(e.get('channel'))!=norm(artist)
+           or norm(e.get('uploader'))!=norm(artist) or not re.search(r'\(Live\)\s*$',e['title'],re.I) for e in entries): return None
+    n=len(entries); target=album+' (Live)'
+    def api(endpoint,**params):
+        return json.loads(fetch('https://itunes.apple.com/'+endpoint+'?'+urlencode(params))).get('results',[])
+    try:
+        rows=api('search',term=artist+' '+album,entity='album',country='DE',limit=50)
+        if len(rows)>=50:
+            rows=api('search',term=artist+' '+target,entity='album',country='DE',limit=100)
+        candidates=[a for a in rows if type(a.get('collectionId')) is int and norm(a.get('artistName'))==norm(artist) and album_key(a.get('collectionName'))==album_key(target)]
+        if len(rows)>=100 or len(candidates)!=1: return None
+        a=candidates[0]; cid=a['collectionId']; expected=a.get('trackCount')
+        if expected not in (n,n+1): return None
+        rows=api('lookup',id=cid,entity='song',country='DE',limit=200)
+        tracks=[t for t in rows if t.get('wrapperType')=='track' and t.get('collectionId')==cid]
+        songs=[t for t in tracks if t.get('kind')=='song']
+        videos=[t for t in tracks if t.get('kind')=='music-video']
+        if len(tracks)!=expected or len(songs)!=n or len(videos)!=expected-n: return None
+        if any(t.get('discNumber')!=1 or type(t.get('trackNumber')) is not int for t in tracks): return None
+        if {t['trackNumber'] for t in tracks}!=set(range(1,expected+1)): return None
+        if {t['trackNumber'] for t in songs}!=set(range(1,n+1)): return None
+        if any(norm(t.get('artistName'))!=norm(artist) or album_key(t.get('collectionName'))!=album_key(target) for t in songs): return None
+        r={'id':'itunes-'+str(cid),'title':a['collectionName'],'artist-credit':[{'name':a['artistName']}], 'media':[{'position':1,'track-count':n,'tracks':[{'title':t.get('trackName',''),'position':t['trackNumber'],'length':t.get('trackTimeMillis'),'artist-credit':[{'name':t['artistName']}]} for t in sorted(songs,key=lambda t:t['trackNumber'])]}]}
+        if not complete_catalog(r,n) or catalog_album_credit_conflict(entries,r): return None
+        strict=matches(entries,r)
+        if len(strict)!=n: return None
+        for i,e in enumerate(entries):
+            t=strict[i]
+            if t['disc']!='1' or t['number']!=str(i+1) or not close_duration(e,t,8) or not cover_credit_compatible(e,t,r): return None
+            if norm(track_title(e.get('title'),artist))!=norm(track_title(t['title'],artist)): return None
+        return artist,album,[dict(e,title=e.get('track') or e['title']) for e in entries]
+    except Exception as exc:
+        print('Live-Katalogsuche nicht verfuegbar:',exc)
+        return None
+
+
+def channel_catalog_recovery(pid,title,entries,*,provisional_out=None):
+    """Only a complete, exact, ordered and duration-backed catalog may win.
+
+    This is additive after existing resolvers fail. No provisional channel tags,
+    synthetic catalog credits, or relaxed track/edition matching.
+    """
+    hint=channel_catalog_hint(pid,title,entries)
+    if not hint: return None,{}
+    artist,album=hint
+    evaluated=[]
+    r,m=apple_release(artist+' – '+album,entries,evaluated_out=evaluated)
+    if provisional_out is not None and (not r or r.get('_catalog_edition_ambiguous')):
+        context=channel_consensus_provisional(artist,album,entries,evaluated)
+        if not context and not r:
+            context=channel_live_heading_provisional(artist,album,entries)
+        if context: provisional_out.append(context)
+    if not r or norm(credit(r))!=norm(artist) or album_key(r.get('title'))!=album_key(album): return None,{}
+    if any(r.get(k) for k in ('_cover_only','_catalog_incomplete','_edition_unconfirmed','_catalog_edition_ambiguous')): return None,{}
+    n=len(entries)
+    if not complete_catalog(r,n) or len(r.get('media',[]))!=1 or catalog_album_credit_conflict(entries,r): return None,{}
+    strict=matches(entries,r)
+    if len(strict)!=n or len(m)!=n or strict!=m: return None,{}
+    for i,e in enumerate(entries):
+        t=strict[i]
+        if t['disc']!='1' or t['number']!=str(i+1) or not close_duration(e,t,8) or not cover_credit_compatible(e,t,r): return None,{}
+        if norm(track_title(e.get('title'),artist))!=norm(track_title(t['title'],artist)): return None,{}
+    return r,strict
+
+
 def rc7_catalog_recovery(title, entries, release, mapping):
     """Shared final Apple resolver. A cover alone must not end the search.
     Existing confirmed identities and conflicting editions are never replaced.
@@ -2522,6 +2772,23 @@ def provisional_tags(title,entries,i,e):
     performer=e.get('artist') or (artist if common else '')
     song=e.get('track') or (p[1] if performer and norm(p[0])==norm(performer) else p[0] if performer and norm(p[1])==norm(performer) else raw)
     return {'title':re.sub(r'^\d{1,3}\.\s+', '', clean_title(song)),'artist':performer,'albumartist':artist if common else 'Various Artists','album':album if common else clean_title(title),'vlc_import_status':'provisional','tracknumber':str(i+1),'tracktotal':str(len(entries))}
+
+
+def fresh_provisional_tags(lookup_title, meta_entries, i, e, soundtrack, source_context):
+    tags=provisional_tags(lookup_title,meta_entries,i,e)
+    if soundtrack:
+        composer,film,_=soundtrack
+        tags.update(title=e.get('title') or tags['title'],albumartist=composer,artist=e.get('artist') or composer,album=film+' (Original Motion Picture Soundtrack)')
+    elif source_context:
+        inferred_artist,inferred_album,display_entries=source_context
+        music=e.get('_source_music') or {}
+        source_artist=''
+        if isinstance(music,dict) and album_key(music.get('album'))==album_key(inferred_album):
+            source_artist=music.get('artist') or ', '.join(music.get('artists') or [])
+        performer=e.get('artist') or source_artist or inferred_artist
+        if norm(performer) in {'variousartists','unknown','unknownartist'}: performer=inferred_artist
+        tags.update(title=display_entries[i]['title'] or tags['title'],albumartist=inferred_artist,artist=performer,album=inferred_album)
+    return tags
 
 
 def album_provisional_tags(release, entries, i, e):
@@ -3330,12 +3597,19 @@ def _run(fmt,url,metadata_only=False,album_artist=None,album_title=None,cookiefi
             release,mapping=select_release(lookup_title,entries)
     if not manual_group and not soundtrack and (not release or release.get('_cover_only')):
         release,mapping=rc7_catalog_recovery(title,entries,release,mapping)
+    channel_provisional=[]
+    if not manual_group and not soundtrack and not release and not source_context:
+        release,mapping=channel_catalog_recovery(pid,title,entries,provisional_out=channel_provisional)
+        if release: lookup_title=credit(release)+' – '+release['title']
+        elif norm(album_guess(title)[0]) in {'album','fullalbum'} and channel_catalog_hint(pid,title,entries):
+            lookup_title=album_guess(title)[1]
     if not manual_group and not release and source_context:
         release,mapping=edition_group_release(source_context[0],source_context[1],entries,source_context[2])
     # Catalog failure must not discard independent artist evidence. This fallback
     # supplies display tags only; do not make further requests or fabricate a release.
     if not manual_group and not soundtrack and not release and not source_context:
         source_context=provisional_music_album_context(pid,title,entries)
+        if not source_context and channel_provisional: source_context=channel_provisional[0]
         if source_context:
             print('Katalog nicht bestaetigt; vorlaeufige Quellzuordnung:',source_context[0],'–',source_context[1])
     # User playlist headings may be Album – Artist rather than Artist – Album.
@@ -3429,6 +3703,7 @@ def _run(fmt,url,metadata_only=False,album_artist=None,album_title=None,cookiefi
             playlist_disc=None; tag_errors.append('Playlist-Sortierung: '+str(exc))
     for i,p in files.items():
         e=meta_entries[i]; record=state['tracks'][file_key(i,entries[i])]
+        catalog_display_title_assigned=False
         if playlist_disc is None:
             pending_meta.append(p.name); continue
         if not manual_group and reviewed_metadata_protected(p,fmt,record):
@@ -3455,22 +3730,12 @@ def _run(fmt,url,metadata_only=False,album_artist=None,album_title=None,cookiefi
                 hits=[t for t in release_tracks(release) if contextual_catalog_pair(e,t,release)[0]]
                 if len(hits)==1 and not re.search(r'visuali[sz]er',str(e.get('title')),re.I):
                     t=hits[0]; tags.update(title=t['title'],artist=t['artist'],tracknumber=t['number'],tracktotal=t['total'],discnumber=t['disc'])
+                    catalog_display_title_assigned=True
         elif record.get('tag_status')!='provisional' and confirmed_tags(p,fmt):
             print('  Vorhandene Album-Tags erhalten:',p.name); pending_meta.append(p.name)
             tags={}; status='preserved'
         else:
-            tags=provisional_tags(lookup_title,meta_entries,i,e); status='provisional'; pending_meta.append(p.name)
-            if soundtrack:
-                tags.update(title=e.get('title') or tags['title'],albumartist=composer,artist=e.get('artist') or composer,album=film+' (Original Motion Picture Soundtrack)')
-            elif source_context:
-                inferred_artist,inferred_album,display_entries=source_context
-                music=e.get('_source_music') or {}
-                source_artist=''
-                if isinstance(music,dict) and album_key(music.get('album'))==album_key(inferred_album):
-                    source_artist=music.get('artist') or ', '.join(music.get('artists') or [])
-                performer=e.get('artist') or source_artist or inferred_artist
-                if norm(performer) in {'variousartists','unknown','unknownartist'}: performer=inferred_artist
-                tags.update(title=display_entries[i]['title'] or tags['title'],albumartist=inferred_artist,artist=performer,album=inferred_album)
+            tags=fresh_provisional_tags(lookup_title,meta_entries,i,e,soundtrack,source_context); status='provisional'; pending_meta.append(p.name)
         if catalog_plan and status=='provisional' and i in catalog_plan['display']:
             t=catalog_plan['display'][i]
             tags.update(title=t['title'],artist=t['artist'],albumartist=credit(release),album=release['title'],tracknumber=t['number'],tracktotal=t['total'],discnumber=t['disc'],date=release.get('date',''))
@@ -3486,8 +3751,9 @@ def _run(fmt,url,metadata_only=False,album_artist=None,album_title=None,cookiefi
                 prior=record.get('tag_signature',{}).get('tags',{})
                 if record.get('stamp')==[p.stat().st_size,p.stat().st_mtime_ns] and prior.get('subgenre'):
                     tags['subgenre']=prior['subgenre']
-        if status == 'provisional' and not catalog_plan and tags.get('albumartist') and norm(tags['albumartist'])!='variousartists' and i not in duplicate_positions(entries):
-            tags['title']=display_source_title(tags.get('title'),tags['albumartist'],tags.get('album')) or tags['title']
+        finalize_display_title(tags, status, entries, i, catalog_plan=catalog_plan,
+                               catalog_display_title_assigned=catalog_display_title_assigned,
+                               soundtrack=soundtrack, manual_group=manual_group)
         if status == 'provisional':
             provisional_disc(tags, release)
             if not catalog_plan and i in display_order: tags.update(display_order[i])
@@ -3737,6 +4003,366 @@ def scan_library(root,cache):
     return report
 
 
+
+def audit_display_titles(scan):
+    """Compare stored display titles with additive rules; no mutation/network.
+
+    Unbound, verified, manually divergent or ambiguous items are not changed.
+    A proposal is not permission to modify a file; reviewed-tag/cache guards
+    must be rechecked before any later repair.
+    """
+    groups={(a['playlist_id'],a['format']):a for a in scan['albums']}
+    proposed=[]; unchanged=0; skipped={}; protected={}; examined=0
+    def skip(reason): skipped[reason]=skipped.get(reason,0)+1
+    for f in scan['files']:
+        if f.get('error'): skip('unreadable'); continue
+        bindings=f.get('bindings',[])
+        if len(bindings)!=1: skip('unbound_or_ambiguous'); continue
+        b=bindings[0]; a=groups.get((b['playlist_id'],b['format']))
+        tags=f.get('tags',{})
+        if not a or not all(len(tags.get(k,[]))==1 and tags[k][0] for k in ('title','albumartist','album')):
+            skip('missing_identity'); continue
+        entries=a['source_entries']; i=b['position']-1
+        if not 0<=i<len(entries) or not any(row['position']==i+1 and row['file']==f['file'] for row in a['local']):
+            skip('invalid_position'); continue
+        examined+=1
+        old=tags['title'][0]; artist=tags['albumartist'][0]; album=tags['album'][0]
+        reason = ('not_provisional' if tags.get('vlc_import_status')!=['provisional'] else
+                  'prior_tag_differences' if f.get('prior_tag_differences') else
+                  'various_artists' if norm(artist)=='variousartists' else
+                  'cached_catalog' if a.get('cached_catalog',{}).get('id') else None)
+        if reason:
+            protected[reason]=protected.get(reason,0)+1
+            unchanged+=1; continue
+        new=refine_source_display_title(old,artist,album,entries[i],entries)
+        if new!=old:
+            proposed.append({'artist':artist,'album':album,'position':i+1,'before':old,'after':new})
+        else: unchanged+=1
+    return {'version':VERSION,'status':'AUDIT_COMPLETE_WITH_LIMITATIONS' if skipped or scan.get('status')!='COMPLETE' else 'AUDIT_COMPLETE',
+            'inventory_status':scan.get('status'),'audio_files':len(scan['files']),'album_groups':len(scan['albums']),
+            'examined_bound_files':examined,'unchanged':unchanged,'proposed_count':len(proposed),'skipped':skipped,
+            'proposed':proposed,'protected':protected,'refinement_eligible_count':examined-sum(protected.values()),'audio_downloads':0,'tag_writes':0,'cache_writes':0}
+
+
+def write_title_report(app, filename, report):
+    """Unique sibling temp, strict JSON, flush/fsync, readback, atomic replace."""
+    out=app/filename
+    tmp=app/('.'+filename+'.'+uuid4().hex+'.tmp')
+    # Compare serialized bytes; tuple/list and numeric key representations are normalized by JSON.
+    raw=(json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False)+'\n').encode('utf-8')
+    json.loads(raw)
+    try:
+        with tmp.open('xb') as f:
+            f.write(raw); f.flush(); os.fsync(f.fileno())
+        if tmp.read_bytes()!=raw: raise OSError('JSON temporary file readback mismatch')
+        json.loads(tmp.read_bytes())
+        os.replace(tmp,out)
+        if out.read_bytes()!=raw: raise OSError('JSON final file readback mismatch')
+        json.loads(out.read_bytes())
+        return out
+    finally:
+        if tmp.exists(): tmp.unlink()
+
+
+def title_validation_scan(app,root):
+    if root==app or root==Path.home().resolve() or root in app.parents: raise ValueError('Zuerst jump VLC ausfuehren')
+    cache=app/'.vlc-import-cache'
+    if not cache.is_dir() or cache.is_symlink(): raise ValueError('Cache fehlt oder ist unsicher')
+    if (cache/'tag-write-lock').exists(): raise ValueError('Andere Metadatenwartung aktiv')
+    scan=scan_library(root,cache)
+    if (cache/'tag-write-lock').exists(): raise ValueError('Andere Metadatenwartung aktiv')
+    return scan
+
+
+def title_validation_report(app, filename, report):
+    try:
+        out=write_title_report(app,filename,report)
+    except Exception as exc:
+        print('REPORT_WRITE_FAILED:',type(exc).__name__,str(exc),flush=True)
+        return 2
+    print('STATUS:',report['status'],flush=True)
+    if report.get('error'): print('FEHLER:',report['error'],flush=True)
+    print('JSON:',out.name,'('+str(out.stat().st_size)+' Bytes)',flush=True)
+    return 0 if report['status'] in {'AUDIT_COMPLETE','AUDIT_COMPLETE_WITH_LIMITATIONS','TITLE_VALIDATION_PASS','TITLE_VALIDATION_PASS_WITH_LIMITATIONS'} else 2
+
+
+def audit_display_titles_report():
+    app=Path(__file__).resolve().parent; root=Path.cwd().resolve()
+    report={'version':VERSION,'status':'BLOCKED','audio_downloads':0,'tag_writes':0,'cache_writes':0}
+    try:
+        report['source_sha256']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        report.update(audit_display_titles(title_validation_scan(app,root)))
+    except (Exception,KeyboardInterrupt) as exc: report['error']=type(exc).__name__+': '+str(exc)
+    return title_validation_report(app,'vlc-rc8-v10-title-audit.json',report)
+
+
+
+def repair_approved_titles(app, root, approval, apply=False):
+    """Apply an explicitly reviewed audit, FLAC TITLE only, no network/cache writes."""
+    from mutagen.flac import FLAC
+    report={'version':VERSION,'status':'BLOCKED','scope':'approved FLAC TITLE changes only','audio_downloads':0,'tag_writes':0,'cache_writes':0,'applied':[]}
+    lock=None; owned=False; work=[]; staged=[]
+    def stamp(p):
+        s=p.stat(); return (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_nlink)
+    def others(f):
+        return ({k:tuple(v) for k,v in (f.tags or {}).items() if k.lower()!='title'},
+                [(p.type,p.mime,p.desc,p.width,p.height,p.depth,p.colors,hashlib.sha256(p.data).hexdigest()) for p in f.pictures])
+    def require(ok,message):
+        if not ok: raise ValueError(message)
+    try:
+        require(root!=app and root!=Path.home().resolve() and root not in app.parents,'Zuerst jump VLC ausfuehren')
+        cache=app/'.vlc-import-cache'; require(cache.is_dir() and not cache.is_symlink(),'Unsafe cache')
+        require(approval.is_file() and not approval.is_symlink(),'Missing/unsafe approval report')
+        raw=approval.read_bytes(); approved=json.loads(raw); report['approval_sha256']=hashlib.sha256(raw).hexdigest()
+        source_hash=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        report['source_sha256']=source_hash
+        require(approved.get('version')==VERSION and approved.get('source_sha256')==source_hash,'Unexpected approved source; create a fresh audit with this importer')
+        require(all(approved.get(k)==0 for k in ('audio_downloads','tag_writes','cache_writes')),'Approval is not read-only')
+        if 'library_audit' in approved:
+            require(approved.get('status') in {'TITLE_VALIDATION_PASS','TITLE_VALIDATION_PASS_WITH_LIMITATIONS','TITLE_VALIDATION_REVIEW_REQUIRED'},'Incomplete validation report')
+            prior=approved['library_audit']
+        else:
+            prior=approved
+        require(prior.get('version')==VERSION and prior.get('status') in {'AUDIT_COMPLETE','AUDIT_COMPLETE_WITH_LIMITATIONS'},'Incomplete title audit')
+        wanted=prior['proposed']; require(isinstance(wanted,list) and 0<len(wanted)<=100 and len(wanted)==prior['proposed_count'],'Invalid approved plan')
+        lock=cache/'tag-write-lock'; lock.mkdir(); owned=True
+        scan=scan_library(root,cache); audit=audit_display_titles(scan)
+        require(not scan['walk_errors'] and not scan['skipped_symlinks'] and all('error' not in f for f in scan['files']),'Incomplete file inventory')
+        require(all(audit[k]==prior[k] for k in ('audio_files','album_groups','examined_bound_files','proposed_count','proposed','skipped','protected','refinement_eligible_count')),'Live audit differs from approved plan')
+        report['planned']=wanted; report['inventory_count']=len(scan['files'])
+        files={f['file']:f for f in scan['files']}; before={rel:stamp(root/rel) for rel in files}
+        require(all([s[2],s[3]]==files[rel]['stamp'] for rel,s in before.items()),'File changed since audit')
+        targets=set(); groups={(a['playlist_id'],a['format']):a for a in scan['albums']}
+        for item in wanted:
+            candidates=[f for f in files.values() if len(f['bindings'])==1 and f['bindings'][0]['position']==item['position'] and all(f['tags'].get(k)==[item[v]] for k,v in (('title','before'),('albumartist','artist'),('album','album')))]
+            require(len(candidates)==1,'Ambiguous approved target'); f=candidates[0]; rel=f['file']; p=root/rel; b=f['bindings'][0]
+            require(f['format']=='flac' and rel not in targets and p.resolve()==p and p.is_file() and before[rel][-1]==1,'Unsafe or unsupported target')
+            a=groups[(b['playlist_id'],b['format'])]; i=b['position']-1; entry=a['source_entries'][i]
+            sp=cache/b['playlist_id']/b['format']/'state.json'; require(sp.resolve()==sp,'Unsafe state path'); state=load_json(sp); record=(state.get('tracks') or {}).get(file_key(i,entry)) or {}
+            require(record.get('file')==p.name and not reviewed_metadata_protected(p,'flac',record) and not manual_tags_changed(p,'flac',record),'Protected or unbound title')
+            require(f['tags'].get('vlc_import_status')==['provisional'] and not f.get('prior_tag_differences') and not a.get('cached_catalog',{}).get('id') and refine_source_display_title(item['before'],item['artist'],item['album'],entry,a['source_entries'])==item['after'],'Title evidence no longer valid')
+            targets.add(rel); staged.append((rel,p,item,sp,hashlib.sha256(sp.read_bytes()).hexdigest()))
+        report['target_count']=len(targets); report['non_target_count']=len(files)-len(targets)
+        if not apply:
+            report['status']='PREFLIGHT_PASS'; return report
+        require(shutil.disk_usage(root).free>sum(before[rel][2] for rel in targets)+32*1024*1024,'Insufficient staging space')
+        prepared=[]
+        for rel,p,item,sp,statehash in staged:
+            require(stamp(p)==before[rel],'Target changed before staging')
+            digest=audio_payload_digest(p,'flac'); f=FLAC(p); non_title=others(f)
+            require(f.tags.get('title')==[item['before']],'Title changed before staging')
+            folder=p.parent/('.vlc-title-work-'+uuid4().hex); folder.mkdir(mode=0o700); work.append(folder); tmp=folder/'audio.flac'
+            shutil.copy2(p,tmp); f=FLAC(tmp); f['title']=[item['after']]; f.save()
+            with tmp.open('r+b') as handle: os.fsync(handle.fileno())
+            checked=FLAC(tmp); require(valid_audio(tmp,'flac') and checked.tags.get('title')==[item['after']] and others(checked)==non_title and audio_payload_digest(tmp,'flac')==digest,'Staged audio or non-title tags differ')
+            prepared.append((rel,p,item,sp,statehash,tmp,digest,non_title))
+        require(all(stamp(root/rel)==s for rel,s in before.items()),'Library changed during staging')
+        require(all(hashlib.sha256(sp.read_bytes()).hexdigest()==h for _,_,_,sp,h,_,_,_ in prepared),'Cache changed during staging')
+        report['status']='PREPARED'; write_title_report(app,'vlc-rc8-v10-title-repair.json',report)
+        for rel,p,item,sp,h,tmp,digest,non_title in prepared:
+            require(stamp(p)==before[rel] and hashlib.sha256(sp.read_bytes()).hexdigest()==h,'Target or cache changed before commit')
+            os.replace(tmp,p); report['tag_writes']+=1
+            report['applied'].append({**item,'file':rel,'audio_sha256':digest,'verified':False})
+            checked=FLAC(p); require(checked.tags.get('title')==[item['after']] and others(checked)==non_title and audio_payload_digest(p,'flac')==digest,'Post-write verification failed')
+            report['applied'][-1]['verified']=True
+            write_title_report(app,'vlc-rc8-v10-title-repair.json',report)
+        require(all(stamp(root/rel)==s for rel,s in before.items() if rel not in targets),'Non-target file changed')
+        for folder in work: folder.rmdir()
+        work.clear()
+        post=scan_library(root,cache); report['post_audit']=audit_display_titles(post)
+        require(post['summary']['audio_files']==len(files) and set(f['file'] for f in post['files'])==set(files) and post['summary']['readable']==len(files) and report['post_audit']['proposed_count']==0,'Unexpected post-repair inventory')
+        report['audio_integrity_verified']=len(prepared); report['non_target_files_verified']=len(files)-len(targets)
+        report['status']='TITLE_REPAIR_PASS'
+    except (Exception,KeyboardInterrupt) as exc:
+        report['status']='PARTIAL_OR_FAILED' if report['tag_writes'] else 'BLOCKED'; report['error']=type(exc).__name__+': '+str(exc)
+    finally:
+        for folder in work:
+            try:
+                tmp=folder/'audio.flac'
+                if tmp.exists(): tmp.unlink()
+                folder.rmdir()
+            except Exception as exc: report.setdefault('cleanup_errors',[]).append(str(exc))
+        if owned:
+            try: lock.rmdir()
+            except Exception as exc: report.setdefault('cleanup_errors',[]).append(str(exc))
+        if report.get('cleanup_errors'): report['status']='PARTIAL_OR_FAILED'
+    return report
+
+
+def approved_title_repair_report(approval,apply=False):
+    app=Path(__file__).resolve().parent; root=Path.cwd().resolve()
+    report=repair_approved_titles(app,root,approval,apply)
+    try:
+        out=write_title_report(app,'vlc-rc8-v10-title-repair.json',report)
+    except Exception as exc:
+        print('REPORT_WRITE_FAILED:',type(exc).__name__,str(exc),flush=True); return 2
+    print('STATUS:',report['status'],flush=True)
+    if report.get('error'): print('FEHLER:',report['error'],flush=True)
+    print('JSON:',out.name,'('+str(out.stat().st_size)+' Bytes)',flush=True)
+    return 0 if report['status'] in {'PREFLIGHT_PASS','TITLE_REPAIR_PASS'} else 2
+
+
+def fresh_playlist_title_probe(url, scan):
+    """Read playlist metadata only. Exercise the regular fresh provisional title path
+    and compare it with independent catalog evidence. No import/cache/audio operations."""
+    from yt_dlp import YoutubeDL
+    url,pid=canonical_url(url)
+    row={'playlist_id':pid,'url':url,'status':'REVIEW_REQUIRED','tracks':[]}
+    if any(a['playlist_id']==pid for a in scan['albums']):
+        row.update(status='ALREADY_IN_LIBRARY'); return row
+    opts={'extract_flat':'in_playlist','skip_download':True,'ignoreerrors':False,'socket_timeout':8,'retries':0,'extractor_retries':0,'quiet':True,'noprogress':True,'logger':CompactLogger(),'cachedir':False,'playlistend':151}
+    with YoutubeDL(opts) as y: info=y.extract_info(url,download=False)
+    if not isinstance(info,dict): raise ValueError('Keine Playlist-Metadaten')
+    raw=list(info.get('entries') or [])
+    if not 1<=len(raw)<=150: raise ValueError('Playlistumfang ausserhalb 1..150')
+    entries=[]
+    for r in raw:
+        e={k:r[k] for k in ('id','title','track','artist','duration','uploader','channel') if r.get(k) is not None} if isinstance(r,dict) else {}
+        if not re.fullmatch(r'[A-Za-z0-9_-]{11}',str(e.get('id',''))): e={}
+        if e: remember_source_music(e,r)
+        entries.append(e)
+    title=info.get('title') or 'Playlist'
+    row['playlist_title']=title; row['entry_count']=len(entries)
+    soundtrack=soundtrack_context(title,entries)
+    source_context=None if soundtrack else source_album_context(title,entries)
+    meta_entries=soundtrack[2] if soundtrack else entries
+    hint=(soundtrack[0]+' – '+soundtrack[1]+' (Original Motion Picture Soundtrack)') if soundtrack else (source_context[0]+' – '+source_context[1] if source_context else search_title(title,entries))
+    # Catalog lookup is independent of the additional display-only rule.
+    release,mapping=soundtrack_release(soundtrack[0],soundtrack[1],meta_entries) if soundtrack else apple_release(hint,entries)
+    if not soundtrack and not release: release,mapping=exact_song_album_release(hint,entries)
+    if not soundtrack and (not release or release.get('_cover_only')): release,mapping=rc7_catalog_recovery(title,entries,release,mapping)
+    channel_provisional=[]
+    if not soundtrack and not release and not source_context:
+        row['channel_catalog_hint']=channel_catalog_hint(pid,title,entries)
+        release,mapping=channel_catalog_recovery(pid,title,entries,provisional_out=channel_provisional)
+        row['channel_catalog_recovered']=bool(release)
+        if release: hint=credit(release)+' – '+release['title']
+        elif row['channel_catalog_hint'] and norm(album_guess(title)[0]) in {'album','fullalbum'}: hint=album_guess(title)[1]
+    fallback_context=source_context or (None if soundtrack else provisional_music_album_context(pid,title,entries))
+    if not fallback_context and not release and channel_provisional:
+        fallback_context=channel_provisional[0]
+        row['channel_consensus_provisional']=True
+        row['channel_provisional_scope']='album grouping only; no edition or recording verified'
+    # Check artist/album as well as playlist ID against local tags; editions of
+    # the same local album do not count as external examples.
+    if release: identity=(credit(release),release['title'])
+    elif fallback_context: identity=fallback_context[:2]
+    else:
+        identity=album_guess(hint)
+        if norm(identity[0]) in {'album','fullalbum'}: identity=('',identity[1])
+    row['identity']={'artist':identity[0],'album':identity[1]}
+    row['source_identity_evidence']=[{'position':i+1,**{k:e[k] for k in ('id','title','artist','track','duration','uploader','channel','_source_music') if k in e}} for i,e in enumerate(entries)]
+    if not all(identity): row.update(status='IDENTITY_UNRESOLVED'); return row
+    def album_identity(a,b): return norm(a),album_key(edition_base(b))
+    local=set()
+    for f in scan['files']:
+        t=f.get('tags',{}); a=t.get('albumartist') or []; b=t.get('album') or []
+        if len(a)==len(b)==1: local.add(album_identity(a[0],b[0]))
+    if album_identity(*identity) in local: row.update(status='ALREADY_IN_LIBRARY'); return row
+    row['catalog_id']=(release or {}).get('id')
+    row['catalog_mapping_count']=len(mapping)
+    # Only strictly mapped or approved ordered display positions provide a comparison.
+    plan=catalog_first_plan(meta_entries,release) if release and release.get('_catalog_first_group') else None
+    for i,e in enumerate(meta_entries):
+        if not e.get('id'):
+            row['tracks'].append({'position':i+1,'status':'UNAVAILABLE'}); continue
+        # Outage path: exercise the exact production provisional tag constructor
+        # and finalizer with no release, regardless of whether the catalog worked.
+        ft=fresh_provisional_tags(hint,meta_entries,i,e,soundtrack,fallback_context)
+        before=display_source_title(ft.get('title'),ft.get('albumartist'),ft.get('album')) if ft.get('albumartist') and norm(ft['albumartist'])!='variousartists' and i not in duplicate_positions(entries) else ft.get('title')
+        ft=finalize_display_title(ft,'provisional',entries,i,soundtrack=soundtrack)
+        strict=mapping.get(i); ordered=(plan or {}).get('display',{}).get(i)
+        expected=(strict or ordered or {}).get('title')
+        # A catalog-assigned title takes precedence, just as on regular import.
+        if strict or ordered:
+            ct={'title':expected,'albumartist':credit(release),'album':release['title']}
+            ct=finalize_display_title(ct,'verified' if strict else 'provisional',entries,i,catalog_plan=plan,soundtrack=soundtrack)
+        elif release:
+            ct=album_provisional_tags(release,meta_entries,i,e)
+            if source_context and norm(credit(release))==norm(source_context[0]) and i not in duplicate_positions(entries): ct['title']=source_context[2][i]['title'] or ct['title']
+            ct=finalize_display_title(ct,'provisional',entries,i,catalog_plan=plan,soundtrack=soundtrack)
+        else: ct=ft
+        row['tracks'].append({'position':i+1,'source_title':entries[i].get('title'),'legacy_source_display':before,
+            'candidate_source_display':ft.get('title'),'source_albumartist':ft.get('albumartist'),
+            'source_album':ft.get('album'),'source_structured_track':entries[i].get('track'),
+            'catalog_display':ct.get('title'),'expected_catalog_display':expected,
+            'evidence':'strict' if strict else 'ordered_display' if ordered else 'unresolved',
+            'source_changed':before!=ft.get('title'),
+            'source_matches_catalog':bool(expected and norm(ft.get('title'))==norm(expected)),
+            'status':'MATCH' if expected and ct.get('title')==expected else 'REVIEW_REQUIRED'})
+    row['compared_count']=sum(t.get('status')=='MATCH' for t in row['tracks'])
+    row['source_changes']=sum(bool(t.get('source_changed')) for t in row['tracks'])
+    row['source_differences']=sum(t.get('expected_catalog_display') is not None and not t.get('source_matches_catalog') for t in row['tracks'])
+    row['source_changes_unverified']=sum(bool(t.get('source_changed')) and t.get('expected_catalog_display') is None for t in row['tracks'])
+    row['source_change_conflicts']=sum(bool(t.get('source_changed')) and t.get('expected_catalog_display') is not None and not t.get('source_matches_catalog') for t in row['tracks'])
+    row['status']='CATALOG_COMPARISON_PASS' if row['compared_count']==len(entries) and not row['source_change_conflicts'] else 'REVIEW_REQUIRED'
+    return row
+
+
+def traced_playlist_title_probe(url,scan):
+    """Capture bounded iTunes evidence in the existing read-only report."""
+    global fetch
+    original=fetch; calls=[]; omitted=0
+    def observed(address,*args,**kwargs):
+        nonlocal omitted
+        u=urlparse(address)
+        if u.hostname!='itunes.apple.com' or u.path not in ('/search','/lookup'):
+            return original(address,*args,**kwargs)
+        if len(calls)>=40:
+            omitted+=1
+            return original(address,*args,**kwargs)
+        params=parse_qs(u.query)
+        event={'endpoint':u.path,'parameters':{k:params[k] for k in ('term','id','entity','country','limit','media','attribute') if k in params}}
+        calls.append(event)
+        try:
+            raw=original(address,*args,**kwargs)
+        except Exception as exc:
+            event.update(error=type(exc).__name__+': '+str(exc),http_status=getattr(exc,'code',None)); raise
+        try:
+            payload=json.loads(raw); rows=payload.get('results',[])
+            fields=('wrapperType','kind','artistName','artistId','collectionName','collectionId','trackCount','trackName','trackNumber','discNumber','trackTimeMillis','trackId')
+            event.update(result_count=len(rows),results=[{k:r[k] for k in fields if k in r} for r in rows[:200] if isinstance(r,dict)],truncated=len(rows)>200)
+        except Exception as exc:
+            event['capture_error']=type(exc).__name__
+        return raw
+    try:
+        fetch=observed
+        try: row=fresh_playlist_title_probe(url,scan)
+        except Exception as exc: row={'url':url,'status':'PROBE_FAILED','error':type(exc).__name__+': '+str(exc)}
+    finally: fetch=original
+    row['itunes_requests']=calls
+    row['itunes_requests_omitted']=omitted
+    return row
+
+
+def validate_display_titles_report(urls):
+    app=Path(__file__).resolve().parent; root=Path.cwd().resolve()
+    report={'version':VERSION,'status':'BLOCKED','scope':'read-only library audit and fresh playlist metadata title comparison; no audio downloads or tag/cache writes','audio_downloads':0,'tag_writes':0,'cache_writes':0,'external_albums':[]}
+    try:
+        report['source_sha256']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        scan=title_validation_scan(app,root)
+        report['library_audit']=audit_display_titles(scan)
+        report['inventory_summary']=scan['summary']
+        report['inventory_errors']={'walk':scan['walk_errors'],'symlinks':scan['skipped_symlinks'],'cache':scan['skipped_cache_entries'],'album':[a['errors'] for a in scan['albums'] if a['errors']]}
+        seen=set()
+        for url in urls:
+            try:
+                canonical,pid=canonical_url(url)
+                if pid in seen: raise ValueError('Doppelte Test-Playlist')
+                seen.add(pid)
+                print('Metadatenprobe:',pid,flush=True)
+                row=traced_playlist_title_probe(canonical,scan)
+            except Exception as exc: row={'url':url,'status':'PROBE_FAILED','error':type(exc).__name__+': '+str(exc)}
+            report['external_albums'].append(row)
+        audit=report['library_audit']
+        errors=report['inventory_errors']
+        library_ok=(bool(audit['audio_files']) and audit['proposed_count']==0 and not errors['walk'] and not errors['symlinks'] and not errors['album'] and not any(f.get('error') for f in scan['files']) and set(audit['skipped'])<={'unbound_or_ambiguous'})
+        fresh_ok=len(report['external_albums'])>=2 and all(r['status']=='CATALOG_COMPARISON_PASS' for r in report['external_albums'])
+        report['status']='TITLE_VALIDATION_PASS_WITH_LIMITATIONS' if library_ok and fresh_ok and (audit['skipped'] or errors['cache'] or any(r['source_differences'] for r in report['external_albums'])) else 'TITLE_VALIDATION_PASS' if library_ok and fresh_ok else 'TITLE_VALIDATION_REVIEW_REQUIRED'
+    except (Exception,KeyboardInterrupt) as exc: report['error']=type(exc).__name__+': '+str(exc)
+    return title_validation_report(app,'vlc-rc8-v10-title-validation.json',report)
+
+
 def scan_library_report():
     app=Path(__file__).resolve().parent; root=Path.cwd().resolve()
     if root==app or root==Path.home().resolve() or root in app.parents: raise ValueError('Zuerst jump VLC ausfuehren')
@@ -3961,6 +4587,9 @@ def main():
     parser=argparse.ArgumentParser(description='VLC Album Importer '+VERSION)
     parser.add_argument('--capture-library-catalog',help='Katalogantworten fuer bestehenden Bibliotheksscan lesend erfassen')
     parser.add_argument('--scan-library',action='store_true',help='Alle lokalen Audiodateien lesend inventarisieren, JSON in Documents')
+    parser.add_argument('--repair-titles',type=Path,help='Bestaetigten Titelplan derselben Importerversion anwenden; ohne --apply nur Vorschau')
+    parser.add_argument('--audit-titles',action='store_true',help='Neue Titelvorschlaege fuer lokale Bibliothek, JSON in Documents, nur lesend')
+    parser.add_argument('--validate-titles',nargs='+',metavar='PLAYLIST_URL',help='Lokaler Titel-Audit und mindestens zwei neue Playlists nur per Metadaten pruefen, JSON in Documents')
     parser.add_argument('--probe-album-catalog',help='Apple Albumkatalog lesend erfassen, JSON in Documents')
     parser.add_argument('--probe-genre-catalog',help='Genre-Vorschlag fuer lokale Playlist-ID, ohne Schreibzugriffe')
     parser.add_argument('--probe-song-catalog',help='Nur Apple-Katalog fuer lokale Playlist-ID pruefen, JSON in Documents')
@@ -3973,6 +4602,16 @@ def main():
     parser.add_argument('format',choices=FORMATS,nargs='?')
     parser.add_argument('url',nargs='?',help='Playlist URL oder Base64-kodierte URL')
     args=parser.parse_args()
+    if args.repair_titles is not None:
+        if args.audit_titles or args.validate_titles is not None or args.capture_library_catalog or args.scan_library or args.probe_album_catalog or args.probe_song_catalog or args.probe_genre_catalog or args.format or args.url or args.repair_library or args.metadata_only or args.album_artist or args.album_title or args.cookies: parser.error('Titelreparatur ist ein separater Modus')
+        return approved_title_repair_report(args.repair_titles,args.apply)
+    if args.validate_titles is not None:
+        if args.audit_titles or args.capture_library_catalog or args.scan_library or args.probe_album_catalog or args.probe_song_catalog or args.probe_genre_catalog or args.format or args.url or args.repair_library or args.apply or args.metadata_only or args.album_artist or args.album_title or args.cookies: parser.error('Titelvalidierung ist ein separater Modus')
+        if not 2<=len(args.validate_titles)<=8: parser.error('Zwei bis acht Test-Playlists erforderlich')
+        return validate_display_titles_report(args.validate_titles)
+    if args.audit_titles:
+        if args.capture_library_catalog or args.scan_library or args.probe_album_catalog or args.probe_song_catalog or args.probe_genre_catalog or args.format or args.url or args.repair_library or args.apply or args.metadata_only or args.album_artist or args.album_title or args.cookies: parser.error('Titel-Audit ist ein separater Modus')
+        return audit_display_titles_report()
     if args.capture_library_catalog:
         if args.scan_library or args.probe_album_catalog or args.probe_song_catalog or args.probe_genre_catalog or args.format or args.url or args.repair_library or args.apply or args.metadata_only or args.album_artist or args.album_title or args.cookies: parser.error('Katalogcapture ist ein separater Modus')
         return capture_library_catalog(args.capture_library_catalog)

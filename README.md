@@ -2,12 +2,13 @@
 
 Local playlist/album import and catalog-first music tagging for VLC on iOS, using a-Shell and Python. No project-operated server or paid API key is required. The importer accesses external music metadata services and the selected source over the network.
 
-**Release build:** `v2.2.1` (internal build identifier `2.2.1-rc7-v2`). The Python file is byte-identical to the candidate validated on the original iPhone. The internal identifier is retained to preserve the tested bytes. This is an independent project, not affiliated with VLC, Apple, YouTube or a-Shell.
+**Current development build:** `2.2.1-rc8-v10` (release candidate). The Python source is byte-identical to the build installed and audited on the original iPhone. This is an independent project, not affiliated with VLC, Apple, YouTube or a-Shell.
 
 ## Downloads
 
-- [v2.2.1 Python importer](https://raw.githubusercontent.com/ProdByKesti/vlc-album-importer/v2.2.1/vlc_import.py) — save as `vlc_import.py`.
-- [v2.2.1 release](https://github.com/ProdByKesti/vlc-album-importer/releases/tag/v2.2.1) — source archives and release notes. The unchanged signed shortcut remains available from the RC6 release.
+- [Current Python importer](https://raw.githubusercontent.com/ProdByKesti/vlc-album-importer/main/vlc_import.py) — save as `vlc_import.py`; verify the checksum in `SHA256SUMS` from the same revision.
+- [Published releases](https://github.com/ProdByKesti/vlc-album-importer/releases) — release notes and available assets.
+- [Previous validated RC7 V2 source](https://github.com/ProdByKesti/vlc-album-importer/blob/1c54cc883071649a2f02b9a03eca8d8537dd4ee8/vlc_import.py) — rollback reference.
 
 The Apple Shortcut is a separate `.shortcut` release asset, not part of GitHub's automatically generated source ZIP or TAR.GZ archives. The existing signed shortcut is available as [Album.Download.shortcut](https://github.com/ProdByKesti/vlc-album-importer/releases/download/v2.2.1-rc6/Album.Download.shortcut); use the manual setup below if needed.
 
@@ -93,6 +94,19 @@ python3 ~/Documents/vlc_import.py --metadata-only flac 'https://www.youtube.com/
 
 The first command inventories the local library and writes a report to Documents; the second proposes genre evidence for a cached playlist. Neither changes music tags. The third may change metadata and fetch artwork, but does not redownload audio. Do not run imports or maintenance concurrently. Cache and diagnostic reports may contain personal filenames, paths and library details; do not publish them.
 
+## Title maintenance (RC8)
+
+From the intended VLC folder, run `python3 ~/Documents/vlc_import.py --audit-titles` to write a read-only title proposal report (`vlc-rc8-v10-title-audit.json`) in a-Shell Documents. Review the report before applying any changes. For an approved report produced by the same exact importer version, run:
+
+```sh
+python3 ~/Documents/vlc_import.py --repair-titles ~/Documents/vlc-rc8-v10-title-audit.json
+python3 ~/Documents/vlc_import.py --repair-titles ~/Documents/vlc-rc8-v10-title-audit.json --apply
+```
+
+The first command is a preview; the second applies the approved FLAC TITLE changes only, after validating the source checksum, current inventory and proposal plan. The repair report is `vlc-rc8-v10-title-repair.json`. Keep a backup. Individual files are atomically replaced; an interrupted multi-file repair can be partial. Protected and ambiguous files are excluded. A zero-proposal audit is not proof that every display title is perfect.
+
+Use `--validate-titles` followed by two to eight authorized playlist URLs for read-only external metadata comparisons and a local audit. No audio is downloaded in these modes. Diagnostic reports may contain personal filenames and catalog responses; do not publish them.
+
 ## Known limitations
 
 - Not every album edition, source recording, cover or genre can be identified. Conservative fallback or a provisional status is intentional.
@@ -105,6 +119,8 @@ The first command inventories the local library and writes a report to Documents
 Use the importer only for content you are authorized to download and store, and respect applicable law and service terms. Music, artwork, service responses and third-party software are not distributed with this project and are not licensed by this project.
 
 ## Validation
+
+RC8 V10: 224 available historical regression tests and 12 local FLAC repair tests passed. On the original iPhone, the title maintenance work corrected 26 titles across two repair stages. The final nine-file repair verified unchanged audio payloads and 926 non-target files; the final audit reported zero remaining eligible proposals among 935 files, with 13 ambiguous files and 625 protected titles excluded from automatic refinement. The exact candidate was installed with a verified RC7 V2 rollback. External metadata comparisons remain incomplete: differing recording durations, ambiguous editions and catalog availability can prevent confirmation. Regular imports on the installed RC8 V10 build and independent second-device installation are not yet verified. No private diagnostic reports or music are included.
 
 The RC7 V2 development checkpoint recorded 230 passing offline tests. Device validation included a read-only catalog/genre probe, guarded installation and two successful regular album imports reported by the original user. Eight public synthetic smoke checks also passed against the release build. The repository includes a small synthetic smoke-test subset, not the private historical fixtures or reports. It does not claim independent verification on other phones.
 
